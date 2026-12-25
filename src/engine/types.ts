@@ -2,8 +2,29 @@ import type * as THREE from 'three';
 
 export type AspectRatio = '1:1' | '9:16';
 export type GridResolution = 64 | 128 | 256;
-export type MaterialStyle = 'chocolate' | 'clay' | 'glossy';
-export type SoundStyle = 'musical' | 'asmr' | 'mute';
+export type TableStyle =
+  | 'oak-craft'
+  | 'walnut-studio'
+  | 'carrara-marble'
+  | 'slate-atelier'
+  | 'custom';
+export type MaterialStyle =
+  | 'chocolate'
+  | 'jelly'
+  | 'sugar-frost'
+  | 'ceramic'
+  | 'clay'
+  | 'kinetic-sand'
+  | 'metallic-candy';
+export type KnifeMotionStyle = 'dynamic' | 'gentle' | 'classic';
+export type SoundStyle =
+  | 'bamboo'
+  | 'crystal'
+  | 'mahjong'
+  | 'crispy-asmr'
+  | 'bubble'
+  | 'musical'
+  | 'mute';
 export type MotionBlurSamples = 1 | 4 | 8;
 export type ExportResolution = '1080' | '720';
 export type ExportFps = 30 | 60;
@@ -22,7 +43,9 @@ export interface CropRect {
 
 export interface AnimationConfig {
   maxGrid: GridResolution;
+  tableStyle: TableStyle;
   material: MaterialStyle;
+  motionStyle: KnifeMotionStyle;
   aspectRatio: AspectRatio;
   soundStyle: SoundStyle;
 }
@@ -89,16 +112,24 @@ export interface TimelineState {
   passActive: boolean;
   /** Current stage label for HUD, e.g. "16×8 → 16×16" */
   stageLabel: string;
-  /** Knife world transform in slab space (slab is 4x4 on XZ, top at y=0.24) */
+  /** Knife world transform in slab space (slab is 4x4 on XZ, top at y=0.26) */
   knife: {
     x: number;
     y: number;
     z: number;
     /** Rotation around +Y: 0 = vertical cut (handle +Z, tip -Z); +PI/2 = horizontal cut (handle +X, tip -X) */
     rotY: number;
-    /** Subtle pitch tilt around blade axis when chopping */
+    /** Subtle pitch tilt around blade lateral axis when chopping / rocking */
     pitch: number;
-    /** Visibility opacity / exit multiplier [0, 1] */
+    /** Natural wrist roll / banking around blade longitudinal axis */
+    roll: number;
+    /** Subtle airborne hover yaw micro-drift (strictly 0 on cut impact) */
+    yawDrift: number;
+    /** Longitudinal push/pull draw-slice offset along blade axis */
+    drawOffset: number;
+    /** Instantaneous strike impact energy [0..1] for micro-juice */
+    impactEnergy: number;
+    /** Visibility opacity / exit multiplier */
     visible: boolean;
   };
   /** Subtle organic tabletop camera float offsets */

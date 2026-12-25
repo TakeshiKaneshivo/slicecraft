@@ -1,19 +1,29 @@
 import * as THREE from 'three';
-import { createKnifeMesh, createStudioEnvMap } from './knife';
+import { applyKnifeEnvMap, createKnifeMesh, createStudioEnvMap } from './knife';
 import {
   createSharedSlabUniforms,
   createSlabSideMaterial,
   createSlabTopMaterial,
-  getMaterialStyleParams,
+  getMaterialStyleIndex,
   type SlabUniforms,
 } from './slabShader';
-import { createTableMaterial } from './tableShader';
+import {
+  createCustomTableAsset,
+  createPresetTableTexture,
+  CUSTOM_TABLE_PBR,
+  getTablePreset,
+  type CustomTableAsset,
+  type PresetTableStyle,
+} from './tableAssets';
+import { createTableMaterial, type TableUniforms } from './tableShader';
 import { evaluateTimeline, SLAB_HEIGHT, SLAB_SIZE } from './timeline';
 import type {
   AspectRatio,
   ImagePyramid,
+  KnifeMotionStyle,
   MaterialStyle,
   MotionBlurSamples,
+  TableStyle,
   TimelineSchedule,
   TimelineState,
 } from './types';
@@ -77,15 +87,24 @@ export class SliceSceneRenderer {
 
   private readonly lightDir = new THREE.Vector3(-0.46, 0.80, -0.38).normalize();
   private readonly slabUniforms: SlabUniforms;
+  private readonly tableUniforms: TableUniforms;
+  private readonly tablePlaceholderTex: THREE.DataTexture;
   private readonly knifeGroup: THREE.Group;
-  private readonly envMap: THREE.Texture;
 
+  private envMap: THREE.Texture;
+  private activePresetTableTex: THREE.Texture | null = null;
+  private customTableAsset: CustomTableAsset | null = null;
+  private tableStyle: TableStyle = 'oak-craft';
+  private tableLoadVersion = 0;
+  private pendingTablePromise: Promise<void> | null = null;
+  private onAssetReady?: () => void;
+
+  private motionStyle: KnifeMotionStyle = 'dynamic';
   private pyramid: ImagePyramid;
   private aspectRatio: AspectRatio = '1:1';
   private width = 720;
   private height = 720;
 
-  // Offscreen targets for linear->sRGB post + multi-sample temporal motion blur & SSAA
   private sceneRT: THREE.WebGLRenderTarget | null = null;
   private accumRT: THREE.WebGLRenderTarget | null = null;
   private readonly quadScene = new THREE.Scene();
@@ -101,9 +120,15 @@ export class SliceSceneRenderer {
     initialPyramid: ImagePyramid,
     materialStyle: MaterialStyle = 'chocolate',
     aspectRatio: AspectRatio = '1:1',
+    tableStyle: TableStyle = 'oak-craft',
+    motionStyle: KnifeMotionStyle = 'dynamic',
+    onAssetReady?: () => void,
   ) {
     this.pyramid = initialPyramid;
     this.aspectRatio = aspectRatio;
+    this.tableStyle = tableStyle;
+    this.motionStyle = motionStyle;
+    this.onAssetReady = onAssetReady;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -113,39 +138,41 @@ export class SliceSceneRenderer {
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(1);
-    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace; // Present pass outputs exact sRGB
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
 
+    const initMeta = getTablePreset(tableStyle === 'custom' ? 'oak-craft' : tableStyle);
+
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x55341b);
+    this.scene.background = new THREE.Color(initMeta.bgHex);
 
     this.camera = new THREE.PerspectiveCamera(26, 1, 0.5, 80);
 
-    // Studio lights for 3D knife mesh (shaders use shared uLightDir directly)
-    const keyLight = new THREE.DirectionalLight(0xfff7ec, 2.3);
+    const keyLight = new THREE.DirectionalLight(0xfff7ec, 2.35);
     keyLight.position.copy(this.lightDir).multiplyScalar(12);
     this.scene.add(keyLight);
 
     const fillLight = new THREE.HemisphereLight(0xfff5e8, 0x694225, 0.85);
     this.scene.add(fillLight);
 
-    this.envMap = createStudioEnvMap(this.renderer);
+    this.envMap = createStudioEnvMap(this.renderer, initMeta.bounceHex);
 
-    // Shared slab uniforms
     const fallbackTex =
       initialPyramid.textures.get('1x1') ?? initialPyramid.textures.values().next().value!;
     this.slabUniforms = createSharedSlabUniforms(fallbackTex, this.lightDir, materialStyle);
 
-    // 1. Wooden tabletop (large plane covering both 1:1 and 9:16 framings cleanly)
+    // 1. Photorealistic PBR Tabletop
     const tableGeom = new THREE.PlaneGeometry(30, 30);
     tableGeom.rotateX(-Math.PI / 2);
-    const tableMat = createTableMaterial(
+    const tableBuilt = createTableMaterial(
       this.slabUniforms.uLightDir,
       this.slabUniforms.uKnifePos,
       this.slabUniforms.uKnifeRotY,
       this.slabUniforms.uKnifeVisible,
     );
-    const tableMesh = new THREE.Mesh(tableGeom, tableMat);
+    this.tableUniforms = tableBuilt.uniforms;
+    this.tablePlaceholderTex = tableBuilt.placeholderTex;
+    const tableMesh = new THREE.Mesh(tableGeom, tableBuilt.material);
     tableMesh.position.y = 0;
     this.scene.add(tableMesh);
 
@@ -171,7 +198,6 @@ export class SliceSceneRenderer {
       slabGroup.add(mesh);
     };
 
-    // Front (+Z), Right (+X), Back (-Z), Left (-X)
     makeWall(0, [0, SLAB_HEIGHT / 2, half], 0);
     makeWall(1, [half, SLAB_HEIGHT / 2, 0], Math.PI / 2);
     makeWall(2, [0, SLAB_HEIGHT / 2, -half], Math.PI);
@@ -179,7 +205,7 @@ export class SliceSceneRenderer {
 
     this.scene.add(slabGroup);
 
-    // 3. Procedural 3D Knife
+    // 3. Brushed-Steel 3D Knife
     this.knifeGroup = createKnifeMesh(this.envMap);
     this.scene.add(this.knifeGroup);
 
@@ -211,6 +237,17 @@ export class SliceSceneRenderer {
     this.quadScene.add(this.quadMesh);
 
     this.resize(this.width, this.height, aspectRatio);
+    void this.setTableStyle(tableStyle);
+  }
+
+  private updateEnvBounce(bounceHex: number, bgHex: number): void {
+    if (this.disposed) return;
+    this.scene.background = new THREE.Color(bgHex);
+    const nextEnv = createStudioEnvMap(this.renderer, bounceHex);
+    const prevEnv = this.envMap;
+    this.envMap = nextEnv;
+    applyKnifeEnvMap(this.knifeGroup, nextEnv);
+    prevEnv.dispose();
   }
 
   setPyramid(pyramid: ImagePyramid): void {
@@ -218,7 +255,95 @@ export class SliceSceneRenderer {
   }
 
   setMaterialStyle(style: MaterialStyle): void {
-    this.slabUniforms.uMaterialParams.value.copy(getMaterialStyleParams(style));
+    this.slabUniforms.uMaterialIndex.value = getMaterialStyleIndex(style);
+  }
+
+  setMotionStyle(style: KnifeMotionStyle): void {
+    this.motionStyle = style;
+  }
+
+  /**
+   * Uploads and activates a custom user-provided tabletop image (center-cropped 1:1 cover).
+   */
+  setCustomTableImage(source: HTMLImageElement | HTMLCanvasElement | null): string | null {
+    if (this.disposed) return null;
+    if (this.customTableAsset) {
+      if (this.tableUniforms.uTableMap.value === this.customTableAsset.texture) {
+        this.tableUniforms.uTableMap.value = this.tablePlaceholderTex;
+        this.tableUniforms.uHasTableMap.value = 0;
+      }
+      this.customTableAsset.texture.dispose();
+      this.customTableAsset = null;
+    }
+
+    if (!source) {
+      if (this.tableStyle === 'custom') {
+        void this.setTableStyle('oak-craft');
+      }
+      return null;
+    }
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const asset = createCustomTableAsset(source, maxAniso);
+    this.customTableAsset = asset;
+
+    if (this.tableStyle === 'custom') {
+      this.applyCustomTableActive();
+    }
+    return asset.thumbUrl;
+  }
+
+  private applyCustomTableActive(): void {
+    if (!this.customTableAsset || this.disposed) return;
+    this.tableUniforms.uTableMap.value = this.customTableAsset.texture;
+    this.tableUniforms.uHasTableMap.value = 1;
+    this.tableUniforms.uTablePbrParams.value.set(...CUSTOM_TABLE_PBR);
+    this.updateEnvBounce(this.customTableAsset.bounceHex, this.customTableAsset.bgHex);
+    this.onAssetReady?.();
+  }
+
+  setTableStyle(style: TableStyle): Promise<void> {
+    this.tableStyle = style;
+    const version = ++this.tableLoadVersion;
+
+    if (style === 'custom') {
+      if (this.customTableAsset) {
+        this.applyCustomTableActive();
+      }
+      this.pendingTablePromise = Promise.resolve();
+      return this.pendingTablePromise;
+    }
+
+    const presetId: PresetTableStyle = style;
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    const p = createPresetTableTexture(presetId, maxAniso)
+      .then(({ texture, meta }) => {
+        if (this.disposed || version !== this.tableLoadVersion) {
+          texture.dispose();
+          return;
+        }
+        const prevTex = this.activePresetTableTex;
+        this.activePresetTableTex = texture;
+        this.tableUniforms.uTableMap.value = texture;
+        this.tableUniforms.uHasTableMap.value = 1;
+        this.tableUniforms.uTablePbrParams.value.set(...meta.pbrParams);
+        this.updateEnvBounce(meta.bounceHex, meta.bgHex);
+        prevTex?.dispose();
+        this.onAssetReady?.();
+      })
+      .catch(() => {
+        // Gracefully retain procedural oak fallback if offline asset fails
+      });
+
+    this.pendingTablePromise = p;
+    return p;
+  }
+
+  async waitForAssetsReady(): Promise<void> {
+    if (this.pendingTablePromise) {
+      await this.pendingTablePromise;
+    }
   }
 
   resize(width: number, height: number, aspectRatio: AspectRatio): void {
@@ -248,7 +373,7 @@ export class SliceSceneRenderer {
 
     this.sceneRT = new THREE.WebGLRenderTarget(this.width, this.height, {
       ...rtOpts,
-      samples: 4, // MSAA on WebGL2 for crisp 3D blade edges!
+      samples: 4,
     });
 
     this.accumRT = new THREE.WebGLRenderTarget(this.width, this.height, {
@@ -262,9 +387,7 @@ export class SliceSceneRenderer {
     const texBefore =
       this.pyramid.textures.get(state.texBeforeKey) ??
       this.pyramid.textures.get('1x1')!;
-    const texAfter =
-      this.pyramid.textures.get(state.texAfterKey) ??
-      texBefore;
+    const texAfter = this.pyramid.textures.get(state.texAfterKey) ?? texBefore;
 
     this.slabUniforms.uTexBefore.value = texBefore;
     this.slabUniforms.uTexAfter.value = texAfter;
@@ -277,30 +400,31 @@ export class SliceSceneRenderer {
     this.slabUniforms.uSplitDuration.value = state.splitDuration;
     this.slabUniforms.uPassActive.value = state.passActive ? 1 : 0;
 
-    // Knife transform & shadow uniforms
-    this.knifeGroup.visible = state.knife.visible;
-    this.knifeGroup.position.set(state.knife.x, state.knife.y, state.knife.z);
-    this.knifeGroup.rotation.set(state.knife.pitch, state.knife.rotY, 0, 'YXZ');
+    // 6-DOF Knife transform: compose longitudinal drawOffset along active blade axis
+    const totalRotY = state.knife.rotY + state.knife.yawDrift;
+    const worldKnifeX = state.knife.x + Math.sin(totalRotY) * state.knife.drawOffset;
+    const worldKnifeZ = state.knife.z + Math.cos(totalRotY) * state.knife.drawOffset;
 
-    this.slabUniforms.uKnifePos.value.set(state.knife.x, state.knife.y, state.knife.z);
-    this.slabUniforms.uKnifeRotY.value = state.knife.rotY;
+    this.knifeGroup.visible = state.knife.visible;
+    this.knifeGroup.position.set(worldKnifeX, state.knife.y, worldKnifeZ);
+    this.knifeGroup.rotation.set(state.knife.pitch, totalRotY, state.knife.roll, 'YXZ');
+
+    this.slabUniforms.uKnifePos.value.set(worldKnifeX, state.knife.y, worldKnifeZ);
+    this.slabUniforms.uKnifeRotY.value = totalRotY;
     this.slabUniforms.uKnifeVisible.value = state.knife.visible ? 1 : 0;
 
-    // Camera positioning: 1:1 tight framing vs 9:16 portrait framing with wood margins
+    // Camera positioning: 1:1 tight framing vs 9:16 portrait framing with photorealistic tabletop margins
     const baseDist = this.aspectRatio === '9:16' ? 17.6 : 10.65;
     const dist = baseDist / state.camera.zoomScale;
 
-    // Slight front/left tabletop perspective so bottom & right slab thickness walls are visible
     const camX = -0.032 * dist + state.camera.offsetX;
     const camY = 0.985 * dist;
     const camZ = 0.165 * dist + state.camera.offsetZ;
 
     this.camera.position.set(camX, camY, camZ);
-    // Slight organic roll on camera up vector (top of screen is -Z)
     this.camera.up.set(Math.sin(state.camera.roll), 0, -Math.cos(state.camera.roll));
     this.camera.lookAt(0, 0.09, 0.03);
 
-    // Optional Halton sub-pixel offset for SSAA during multi-sample renders
     if (subpixelJitter[0] !== 0 || subpixelJitter[1] !== 0) {
       this.camera.setViewOffset(
         this.width,
@@ -316,10 +440,6 @@ export class SliceSceneRenderer {
     this.camera.updateMatrixWorld();
   }
 
-  /**
-   * Renders a single frame at time `t`, optionally with temporal motion blur
-   * and Halton sub-pixel SSAA (`samples = 1 | 4 | 8`).
-   */
   renderFrame(
     schedule: TimelineSchedule,
     t: number,
@@ -327,10 +447,10 @@ export class SliceSceneRenderer {
     fps = 60,
   ): TimelineState {
     if (this.disposed || !this.sceneRT || !this.accumRT) {
-      return evaluateTimeline(schedule, t);
+      return evaluateTimeline(schedule, t, this.motionStyle);
     }
 
-    const centerState = evaluateTimeline(schedule, t);
+    const centerState = evaluateTimeline(schedule, t, this.motionStyle);
 
     if (samples <= 1) {
       this.applyState(centerState, [0, 0]);
@@ -338,7 +458,6 @@ export class SliceSceneRenderer {
       this.renderer.clear(true, true, false);
       this.renderer.render(this.scene, this.camera);
 
-      // Present linear sceneRT -> sRGB output canvas
       this.presentMat.uniforms.uAccum.value = this.sceneRT.texture;
       this.quadMesh.material = this.presentMat;
       this.renderer.setRenderTarget(null);
@@ -346,8 +465,7 @@ export class SliceSceneRenderer {
       return centerState;
     }
 
-    // Multi-sample temporal accumulation across 180-degree shutter window
-    const shutterDuration = 0.65 / fps; // slightly rich shutter for silky 90° knife swing blur
+    const shutterDuration = 0.65 / fps;
     const weight = 1.0 / samples;
 
     this.renderer.setRenderTarget(this.accumRT);
@@ -355,9 +473,9 @@ export class SliceSceneRenderer {
     this.renderer.clear(true, false, false);
 
     for (let k = 0; k < samples; k++) {
-      const frac = (k + 0.5) / samples - 0.5; // [-0.5, +0.5]
+      const frac = (k + 0.5) / samples - 0.5;
       const sampleT = Math.max(0, Math.min(schedule.duration, t + frac * shutterDuration));
-      const sampleState = evaluateTimeline(schedule, sampleT);
+      const sampleState = evaluateTimeline(schedule, sampleT, this.motionStyle);
       const jitter = HALTON_2_3[k % HALTON_2_3.length];
 
       this.applyState(sampleState, jitter);
@@ -366,7 +484,6 @@ export class SliceSceneRenderer {
       this.renderer.clear(true, true, false);
       this.renderer.render(this.scene, this.camera);
 
-      // Accumulate into accumRT
       this.accumMat.uniforms.uSource.value = this.sceneRT.texture;
       this.accumMat.uniforms.uWeight.value = weight;
       this.quadMesh.material = this.accumMat;
@@ -374,7 +491,6 @@ export class SliceSceneRenderer {
       this.renderer.render(this.quadScene, this.quadCam);
     }
 
-    // Present accumulated linear buffer -> sRGB canvas
     this.presentMat.uniforms.uAccum.value = this.accumRT.texture;
     this.quadMesh.material = this.presentMat;
     this.renderer.setRenderTarget(null);
@@ -385,18 +501,25 @@ export class SliceSceneRenderer {
 
   dispose(): void {
     this.disposed = true;
+    this.tableLoadVersion++;
     this.sceneRT?.dispose();
     this.accumRT?.dispose();
     this.envMap.dispose();
+    this.activePresetTableTex?.dispose();
+    this.customTableAsset?.texture.dispose();
+    this.tablePlaceholderTex.dispose();
     this.accumMat.dispose();
     this.presentMat.dispose();
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.roughnessMap?.dispose();
+            m.bumpMap?.dispose();
+          }
+          m.dispose();
         }
       }
     });

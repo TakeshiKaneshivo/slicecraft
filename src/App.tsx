@@ -23,6 +23,7 @@ import type {
   ExportConfig,
   ExportProgress,
   ImagePyramid,
+  SoundStyle,
 } from './engine/types';
 
 function getPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
@@ -37,9 +38,11 @@ function getPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
 export default function App() {
   const [animConfig, setAnimConfig] = useState<AnimationConfig>({
     maxGrid: 128,
+    tableStyle: 'oak-craft',
     material: 'chocolate',
+    motionStyle: 'dynamic',
     aspectRatio: '1:1',
-    soundStyle: 'musical',
+    soundStyle: 'bamboo',
   });
 
   const [exportConfig, setExportConfig] = useState<ExportConfig>({
@@ -50,11 +53,12 @@ export default function App() {
     bitrateMbps: 14,
   });
 
-  // Image source state
+  // Image & custom tabletop source state
   const [customImage, setCustomImage] = useState<HTMLImageElement | null>(null);
   const [cropRect, setCropRect] = useState<CropRect | null>(null);
   const [pendingCropImage, setPendingCropImage] = useState<HTMLImageElement | null>(null);
   const [previewThumbUrl, setPreviewThumbUrl] = useState<string>('');
+  const [customTableThumbUrl, setCustomTableThumbUrl] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
   // Playback state
@@ -78,6 +82,7 @@ export default function App() {
   const timeRef = useRef(0);
   const isPlayingRef = useRef(true);
   const isExportingRef = useRef(false);
+  const lastSoundStyleRef = useRef<SoundStyle>('bamboo');
 
   const schedule = useMemo(
     () => buildTimelineSchedule(animConfig.maxGrid),
@@ -143,6 +148,13 @@ export default function App() {
       initialPyramid,
       animConfig.material,
       animConfig.aspectRatio,
+      animConfig.tableStyle,
+      animConfig.motionStyle,
+      () => {
+        if (!isExportingRef.current && rendererRef.current) {
+          rendererRef.current.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
+        }
+      },
     );
     const dims = getPreviewDimensions(animConfig.aspectRatio);
     sceneRenderer.resize(dims.width, dims.height, animConfig.aspectRatio);
@@ -235,6 +247,27 @@ export default function App() {
     }
   }, [animConfig.material, schedule]);
 
+  // Update photorealistic tabletop preset / custom table
+  useEffect(() => {
+    const r = rendererRef.current;
+    if (!r) return;
+    void r.setTableStyle(animConfig.tableStyle).then(() => {
+      if (!isExportingRef.current) {
+        r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
+      }
+    });
+  }, [animConfig.tableStyle]);
+
+  // Update 6-DOF knife motion style
+  useEffect(() => {
+    const r = rendererRef.current;
+    if (!r) return;
+    r.setMotionStyle(animConfig.motionStyle);
+    if (!isExportingRef.current) {
+      r.renderFrame(schedule, timeRef.current, 1, 60);
+    }
+  }, [animConfig.motionStyle, schedule]);
+
   // Rebuild pyramid when maxGrid changes
   useEffect(() => {
     if (!croppedCanvasRef.current) return;
@@ -248,8 +281,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animConfig.maxGrid]);
 
-  // Sync live audio style
+  // Sync live audio style & remember last non-mute sound pack
   useEffect(() => {
+    if (animConfig.soundStyle !== 'mute') {
+      lastSoundStyleRef.current = animConfig.soundStyle;
+    }
     audioRef.current?.setStyle(animConfig.soundStyle);
   }, [animConfig.soundStyle]);
 
@@ -321,6 +357,44 @@ export default function App() {
     setIsPlaying(true);
   }, [animConfig.maxGrid, rebuildPyramidFromSource]);
 
+  const handleSelectCustomTable = useCallback((file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const r = rendererRef.current;
+      if (r) {
+        const thumbUrl = r.setCustomTableImage(img);
+        if (thumbUrl) {
+          setCustomTableThumbUrl(thumbUrl);
+          setAnimConfig((prev) => ({ ...prev, tableStyle: 'custom' }));
+          void r.setTableStyle('custom').then(() => {
+            if (!isExportingRef.current) {
+              r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
+            }
+          });
+        }
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  }, []);
+
+  const handleClearCustomTable = useCallback(() => {
+    rendererRef.current?.setCustomTableImage(null);
+    setCustomTableThumbUrl(null);
+    setAnimConfig((prev) =>
+      prev.tableStyle === 'custom' ? { ...prev, tableStyle: 'oak-craft' } : prev,
+    );
+  }, []);
+
+  const handleAuditionSound = useCallback((style: SoundStyle) => {
+    audioRef.current?.unlock();
+    setAudioUnlocked(true);
+    audioRef.current?.audition(style);
+  }, []);
+
   const handleSeek = useCallback(
     (t: number) => {
       timeRef.current = t;
@@ -331,10 +405,10 @@ export default function App() {
         const st = r.renderFrame(schedule, t, 1, 60);
         setStageLabel(st.stageLabel);
       } else {
-        setStageLabel(evaluateTimeline(schedule, t).stageLabel);
+        setStageLabel(evaluateTimeline(schedule, t, animConfig.motionStyle).stageLabel);
       }
     },
-    [schedule],
+    [schedule, animConfig.motionStyle],
   );
 
   const handleRestart = useCallback(() => {
@@ -349,7 +423,7 @@ export default function App() {
     setAudioUnlocked(true);
     setAnimConfig((prev) => ({
       ...prev,
-      soundStyle: prev.soundStyle === 'mute' ? 'musical' : 'mute',
+      soundStyle: prev.soundStyle === 'mute' ? lastSoundStyleRef.current : 'mute',
     }));
   }, []);
 
@@ -507,6 +581,7 @@ export default function App() {
         <ExportPanel
           previewThumbUrl={previewThumbUrl}
           hasCustomImage={Boolean(customImage)}
+          customTableThumbUrl={customTableThumbUrl}
           webCodecsReady={webCodecsReady}
           animConfig={animConfig}
           exportConfig={exportConfig}
@@ -518,6 +593,9 @@ export default function App() {
             if (customImage) setPendingCropImage(customImage);
           }}
           onResetDemo={handleResetDemo}
+          onSelectCustomTable={handleSelectCustomTable}
+          onClearCustomTable={handleClearCustomTable}
+          onAuditionSound={handleAuditionSound}
           onChangeAnimConfig={(patch) =>
             setAnimConfig((prev) => ({ ...prev, ...patch }))
           }

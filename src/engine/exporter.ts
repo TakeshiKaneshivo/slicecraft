@@ -180,6 +180,9 @@ export async function exportSliceVideo(params: {
     }
   }
 
+  // Ensure active Nano Banana / custom tabletop texture is fully uploaded before Frame 0
+  await sceneRenderer.waitForAssetsReady();
+
   // Resize renderer backing buffer to exact target video dimensions
   sceneRenderer.resize(width, height, exportConfig.aspectRatio);
 

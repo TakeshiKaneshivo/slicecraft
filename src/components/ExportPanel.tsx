@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  ChevronDown,
   Crop,
   Download,
   ImagePlus,
@@ -9,9 +10,15 @@ import {
   Scissors,
   Sliders,
   Square,
+  Trash2,
+  Upload,
+  Volume2,
   XCircle,
 } from 'lucide-react';
 import { getExportDimensions } from '../engine/exporter';
+import { MATERIAL_PRESETS } from '../engine/slabShader';
+import { SOUND_PRESETS } from '../engine/soundEngine';
+import { TABLE_PRESETS } from '../engine/tableAssets';
 import type {
   AnimationConfig,
   AspectRatio,
@@ -20,7 +27,7 @@ import type {
   ExportProgress,
   ExportResolution,
   GridResolution,
-  MaterialStyle,
+  KnifeMotionStyle,
   MotionBlurSamples,
   SoundStyle,
 } from '../engine/types';
@@ -28,6 +35,7 @@ import type {
 interface ExportPanelProps {
   previewThumbUrl: string;
   hasCustomImage: boolean;
+  customTableThumbUrl: string | null;
   webCodecsReady: boolean;
   animConfig: AnimationConfig;
   exportConfig: ExportConfig;
@@ -37,6 +45,9 @@ interface ExportPanelProps {
   onSelectFile: (file: File) => void;
   onOpenCrop: () => void;
   onResetDemo: () => void;
+  onSelectCustomTable: (file: File) => void;
+  onClearCustomTable: () => void;
+  onAuditionSound: (style: SoundStyle) => void;
   onChangeAnimConfig: (patch: Partial<AnimationConfig>) => void;
   onChangeExportConfig: (patch: Partial<ExportConfig>) => void;
   onStartExport: () => void;
@@ -64,6 +75,7 @@ function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
 export const ExportPanel: React.FC<ExportPanelProps> = ({
   previewThumbUrl,
   hasCustomImage,
+  customTableThumbUrl,
   webCodecsReady,
   animConfig,
   exportConfig,
@@ -73,12 +85,16 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
   onSelectFile,
   onOpenCrop,
   onResetDemo,
+  onSelectCustomTable,
+  onClearCustomTable,
+  onAuditionSound,
   onChangeAnimConfig,
   onChangeExportConfig,
   onStartExport,
   onCancelExport,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const tableFileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<DockTab>('params');
   const dims = getExportDimensions(animConfig.aspectRatio, exportConfig.resolution);
 
@@ -90,18 +106,29 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
     }
   };
 
+  const handleTableFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onSelectCustomTable(file);
+      e.target.value = '';
+    }
+  };
+
   const progressPct =
     exportProgress && exportProgress.totalFrames > 0
       ? Math.round((exportProgress.currentFrame / exportProgress.totalFrames) * 100)
       : 0;
 
+  const activeSoundMeta =
+    SOUND_PRESETS.find((s) => s.id === animConfig.soundStyle) ?? SOUND_PRESETS[0];
+
   return (
-    <aside className="order-2 lg:order-1 flex w-full lg:w-[304px] shrink-0 flex-col">
+    <aside className="order-2 lg:order-1 flex w-full lg:w-[324px] shrink-0 flex-col">
       <div
         onPointerMove={handleGlassPointerMove}
-        className="liquid-glass rounded-[28px] p-4 flex flex-col gap-3.5"
+        className="liquid-glass rounded-[28px] p-4 flex flex-col gap-3"
       >
-        {/* Desktop integrated brand bar (saves full vertical stage height for 3D playback) */}
+        {/* Desktop integrated brand bar */}
         <div className="relative z-10 hidden lg:flex items-center justify-between gap-2 pb-0.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-indigo-500 to-violet-500 text-white shadow-md shadow-indigo-500/25">
@@ -126,7 +153,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
           </span>
         </div>
 
-        {/* Segmented Glass Tab Switcher — keeps left dock super compact */}
+        {/* Segmented Glass Tab Switcher */}
         <div className="relative z-10 liquid-well grid grid-cols-2 gap-1 rounded-2xl p-1">
           <button
             type="button"
@@ -160,11 +187,19 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
           onChange={handleFileChange}
         />
 
+        <input
+          ref={tableFileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          className="hidden"
+          onChange={handleTableFileChange}
+        />
+
         {activeTab === 'params' ? (
-          <div className="relative z-10 flex flex-col gap-3">
+          <div className="relative z-10 flex flex-col gap-2.5">
             {/* 1. Source Image Compact Row */}
             <div className="flex items-center gap-2.5">
-              <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/95 bg-white/70 shadow-sm">
+              <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-white/95 bg-white/70 shadow-sm">
                 {previewThumbUrl && (
                   <img
                     src={previewThumbUrl}
@@ -174,14 +209,14 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 )}
               </div>
 
-              <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+              <div className="flex-1 min-w-0 flex flex-col gap-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     disabled={isExporting}
                     onClick={() => fileInputRef.current?.click()}
                     title="上传本地图片（也支持直接拖拽到页面）"
-                    className="liquid-btn flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-800 disabled:opacity-40 transition"
+                    className="liquid-btn flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-800 disabled:opacity-40 transition"
                   >
                     <ImagePlus className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
                     <span className="truncate">{hasCustomImage ? '更换底图' : '上传图片（可拖拽）'}</span>
@@ -193,7 +228,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                       disabled={isExporting}
                       onClick={onOpenCrop}
                       title="调整 1:1 裁切区域"
-                      className="liquid-btn inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 disabled:opacity-40 transition"
+                      className="liquid-btn inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 disabled:opacity-40 transition"
                     >
                       <Crop className="h-3.5 w-3.5 text-indigo-500" />
                       <span>裁切</span>
@@ -217,120 +252,103 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
 
             <div className="liquid-divider" />
 
-            {/* 2. Aspect Ratio */}
+            {/* 2. Photorealistic Tabletop Selector + Custom Upload */}
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between text-xs">
-                <label className="font-medium text-slate-600">画幅比例</label>
-                <span className="font-mono text-[11px] font-medium text-indigo-600">
-                  {animConfig.aspectRatio === '1:1' ? '原版方形' : '抖音 / 小红书'}
-                </span>
-              </div>
-              <div className="liquid-well grid grid-cols-2 gap-1 rounded-xl p-1">
-                {(
-                  [
-                    { id: '1:1', title: '1:1 方形', Icon: Square },
-                    { id: '9:16', title: '9:16 竖屏', Icon: RectangleVertical },
-                  ] as Array<{ id: AspectRatio; title: string; Icon: typeof Square }>
-                ).map(({ id, title, Icon }) => {
-                  const active = animConfig.aspectRatio === id;
-                  return (
+                <label className="font-medium text-slate-600">高清实景桌面</label>
+                {customTableThumbUrl ? (
+                  <div className="flex items-center gap-2">
                     <button
-                      key={id}
                       type="button"
                       disabled={isExporting}
-                      onClick={() => {
-                        onChangeAnimConfig({ aspectRatio: id });
-                        onChangeExportConfig({ aspectRatio: id });
-                      }}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs transition disabled:opacity-40 ${
+                      onClick={() => tableFileInputRef.current?.click()}
+                      className="text-[11px] font-medium text-indigo-600 hover:text-indigo-500 disabled:opacity-40 transition"
+                    >
+                      更换自定义
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={onClearCustomTable}
+                      className="inline-flex items-center text-slate-400 hover:text-rose-500 disabled:opacity-40 transition"
+                      title="移除自定义桌面"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-slate-400">支持自定义上传</span>
+                )}
+              </div>
+
+              <div className="liquid-well grid grid-cols-5 gap-1 rounded-xl p-1">
+                {TABLE_PRESETS.map((preset) => {
+                  const active = animConfig.tableStyle === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => onChangeAnimConfig({ tableStyle: preset.id })}
+                      className={`flex flex-col items-center gap-0.5 rounded-lg p-1 transition disabled:opacity-40 ${
                         active
                           ? 'liquid-pill-active font-semibold'
                           : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
                       }`}
+                      title={preset.label}
                     >
-                      <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-indigo-500' : 'text-slate-400'}`} />
-                      <span>{title}</span>
+                      <img
+                        src={preset.textureUrl}
+                        alt={preset.shortLabel}
+                        className="h-7 w-full rounded-[5px] object-cover shadow-xs"
+                      />
+                      <span className="w-full truncate text-center text-[10px] leading-tight">
+                        {preset.shortLabel}
+                      </span>
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => {
+                    if (customTableThumbUrl && animConfig.tableStyle !== 'custom') {
+                      onChangeAnimConfig({ tableStyle: 'custom' });
+                    } else {
+                      tableFileInputRef.current?.click();
+                    }
+                  }}
+                  className={`flex flex-col items-center gap-0.5 rounded-lg p-1 transition disabled:opacity-40 ${
+                    animConfig.tableStyle === 'custom' && customTableThumbUrl
+                      ? 'liquid-pill-active font-semibold'
+                      : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
+                  }`}
+                  title="上传自定义桌面图片"
+                >
+                  {customTableThumbUrl ? (
+                    <img
+                      src={customTableThumbUrl}
+                      alt="自定义桌面"
+                      className="h-7 w-full rounded-[5px] object-cover shadow-xs"
+                    />
+                  ) : (
+                    <div className="flex h-7 w-full items-center justify-center rounded-[5px] border border-dashed border-slate-400/50 bg-white/40 text-slate-500">
+                      <Upload className="h-3 w-3" />
+                    </div>
+                  )}
+                  <span className="w-full truncate text-center text-[10px] leading-tight">
+                    自定义
+                  </span>
+                </button>
               </div>
             </div>
 
-            {/* 3. Final Grid Resolution */}
+            {/* 3. 7 PBR Block Material Styles */}
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <label className="font-medium text-slate-600">最终切割精度</label>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {durationSec.toFixed(1)}s · {Math.round(durationSec * exportConfig.fps)} 帧
-                </span>
-              </div>
-              <div className="liquid-well grid grid-cols-3 gap-1 rounded-xl p-1">
-                {([64, 128, 256] as GridResolution[]).map((g) => {
-                  const active = animConfig.maxGrid === g;
-                  return (
-                    <button
-                      key={g}
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => onChangeAnimConfig({ maxGrid: g })}
-                      className={`rounded-lg py-1.5 font-mono text-xs transition disabled:opacity-40 ${
-                        active
-                          ? 'liquid-pill-active font-semibold'
-                          : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
-                      }`}
-                    >
-                      {g}×{g}
-                      {g === 128 && <span className="ml-0.5 text-[10px] text-indigo-400">*</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 4. Sound Style */}
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium text-slate-600">
-                落刀音效 <span className="font-normal text-slate-400">· 同步导出</span>
-              </label>
-              <div className="liquid-well grid grid-cols-3 gap-1 rounded-xl p-1">
-                {(
-                  [
-                    { id: 'musical', label: '韵律木琴*' },
-                    { id: 'asmr', label: 'ASMR 脆切' },
-                    { id: 'mute', label: '静音' },
-                  ] as Array<{ id: SoundStyle; label: string }>
-                ).map((opt) => {
-                  const active = animConfig.soundStyle === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => onChangeAnimConfig({ soundStyle: opt.id })}
-                      className={`rounded-lg py-1.5 text-xs transition disabled:opacity-40 ${
-                        active
-                          ? 'liquid-pill-active font-semibold'
-                          : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 5. Material Style */}
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium text-slate-600">切块表面质感</label>
-              <div className="liquid-well grid grid-cols-3 gap-1 rounded-xl p-1">
-                {(
-                  [
-                    { id: 'chocolate', label: '巧克力' },
-                    { id: 'clay', label: '哑光黏土' },
-                    { id: 'glossy', label: '亮釉瓷砖' },
-                  ] as Array<{ id: MaterialStyle; label: string }>
-                ).map((opt) => {
+              <label className="text-xs font-medium text-slate-600">小方块物理材质</label>
+              <div className="liquid-well grid grid-cols-4 gap-1 rounded-xl p-1">
+                {MATERIAL_PRESETS.map((opt) => {
                   const active = animConfig.material === opt.id;
                   return (
                     <button
@@ -338,7 +356,40 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                       type="button"
                       disabled={isExporting}
                       onClick={() => onChangeAnimConfig({ material: opt.id })}
-                      className={`rounded-lg py-1.5 text-xs transition disabled:opacity-40 ${
+                      className={`inline-flex items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] transition disabled:opacity-40 ${
+                        active
+                          ? 'liquid-pill-active font-semibold'
+                          : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
+                      }`}
+                      title={opt.label}
+                    >
+                      <span className="text-[11px] leading-none">{opt.icon}</span>
+                      <span className="truncate">{opt.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 4. Knife Motion Feel */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium text-slate-600">切刀动作手感</label>
+              <div className="liquid-well grid grid-cols-3 gap-1 rounded-xl p-1">
+                {(
+                  [
+                    { id: 'dynamic', label: '活人动感*' },
+                    { id: 'gentle', label: '柔和手作' },
+                    { id: 'classic', label: '极简平稳' },
+                  ] as Array<{ id: KnifeMotionStyle; label: string }>
+                ).map((opt) => {
+                  const active = animConfig.motionStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => onChangeAnimConfig({ motionStyle: opt.id })}
+                      className={`rounded-lg py-1 text-xs transition disabled:opacity-40 ${
                         active
                           ? 'liquid-pill-active font-semibold'
                           : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
@@ -348,6 +399,108 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* 5. Sound Style Dropdown + Instant Audition */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="soundStyleSelect" className="font-medium text-slate-600">
+                  落刀音效 <span className="font-normal text-slate-400">· 同步导出</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <select
+                    id="soundStyleSelect"
+                    disabled={isExporting}
+                    value={animConfig.soundStyle}
+                    onChange={(e) => {
+                      onChangeAnimConfig({ soundStyle: e.target.value as SoundStyle });
+                    }}
+                    className="liquid-btn w-full appearance-none rounded-xl py-1.5 pl-2.5 pr-7 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:opacity-40 transition cursor-pointer"
+                  >
+                    {SOUND_PRESETS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.icon} {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isExporting || animConfig.soundStyle === 'mute'}
+                  onClick={() => onAuditionSound(animConfig.soundStyle)}
+                  className="liquid-btn inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-indigo-600 disabled:opacity-35 transition"
+                  title="试听当前选中音效"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  <span>试听</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500 truncate">{activeSoundMeta.desc}</p>
+            </div>
+
+            {/* 6. Aspect Ratio & Grid Resolution */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-slate-600">画幅比例</label>
+                <div className="liquid-well grid grid-cols-2 gap-1 rounded-xl p-1">
+                  {(
+                    [
+                      { id: '1:1', title: '1:1', Icon: Square },
+                      { id: '9:16', title: '9:16', Icon: RectangleVertical },
+                    ] as Array<{ id: AspectRatio; title: string; Icon: typeof Square }>
+                  ).map(({ id, title, Icon }) => {
+                    const active = animConfig.aspectRatio === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => {
+                          onChangeAnimConfig({ aspectRatio: id });
+                          onChangeExportConfig({ aspectRatio: id });
+                        }}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg py-1 font-mono text-[11px] transition disabled:opacity-40 ${
+                          active
+                            ? 'liquid-pill-active font-semibold'
+                            : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className={`h-3 w-3 shrink-0 ${active ? 'text-indigo-500' : 'text-slate-400'}`} />
+                        <span>{title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-slate-600">切割精度</label>
+                <div className="liquid-well grid grid-cols-3 gap-0.5 rounded-xl p-1">
+                  {([64, 128, 256] as GridResolution[]).map((g) => {
+                    const active = animConfig.maxGrid === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => onChangeAnimConfig({ maxGrid: g })}
+                        className={`rounded-lg py-1 font-mono text-[11px] transition disabled:opacity-40 ${
+                          active
+                            ? 'liquid-pill-active font-semibold'
+                            : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
+                        }`}
+                        title={`${g}×${g} 网格`}
+                      >
+                        {g}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
@@ -474,7 +627,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
 
         <div className="liquid-divider" />
 
-        {/* Persistent Export CTA / Live Progress (always accessible in both tabs) */}
+        {/* Persistent Export CTA / Live Progress */}
         <div className="relative z-10 flex flex-col gap-2">
           {!isExporting ? (
             <>

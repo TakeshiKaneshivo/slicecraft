@@ -1,5 +1,22 @@
 import type { CutPass, SoundStyle, TimelineSchedule } from './types';
 
+export interface SoundPresetMeta {
+  id: SoundStyle;
+  icon: string;
+  label: string;
+  desc: string;
+}
+
+export const SOUND_PRESETS: readonly SoundPresetMeta[] = [
+  { id: 'bamboo', icon: '🎋', label: '竹韵空灵（默认）', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
+  { id: 'crystal', icon: '💎', label: '晶脆糖果', desc: '焦糖脆壳双响 + 玻璃马林巴 Maj9' },
+  { id: 'mahjong', icon: '⌨️', label: '麻将脆轴', desc: '客制化麻将音雨滴轴 + 玉石脆点' },
+  { id: 'crispy-asmr', icon: '🍫', label: '极脆黑巧 ASMR', desc: '多颗粒脆裂 + 近场真实橡木砧板' },
+  { id: 'bubble', icon: '🫧', label: '气泡脆珠', desc: 'Q弹气泡脆破 + 亮丽 Lydian 拨弦' },
+  { id: 'musical', icon: '🪵', label: '原版木琴', desc: '经典干声 C 大调木琴' },
+  { id: 'mute', icon: '🔇', label: '静音', desc: '无音效预览与导出' },
+];
+
 export interface SoundEvent {
   type: 'strike' | 'whoosh' | 'finale';
   time: number;
@@ -9,32 +26,49 @@ export interface SoundEvent {
   cutIndex: number;
   numCuts: number;
   cutInterval: number;
-  /** Stereo pan [-1, +1] matching blade position across the board */
   pan: number;
-  /** Musical accent weight [0.55 .. 1.0] for 4/4 rhythmic groove */
   accent: number;
-  /** Normalized progress across the entire 30s slicing sequence [0..1] */
   globalProgress: number;
 }
 
-// Warm C Major Pentatonic frequencies across 3.5 octaves (C4 -> G7)
-// Always consonant, woody, and exhilarating when arpeggiated rapidly
-const PENTATONIC_MIDI = [
-  60, 62, 64, 67, 69, // C4 D4 E4 G4 A4
-  72, 74, 76, 79, 81, // C5 D5 E5 G5 A5
-  84, 86, 88, 91, 93, // C6 D6 E6 G6 A6
-  96, 98, 100, 103, // C7 D7 E7 G7
+// Musical scales across 3.5 octaves
+const C_PENTATONIC_MIDI = [
+  60, 62, 64, 67, 69,
+  72, 74, 76, 79, 81,
+  84, 86, 88, 91, 93,
+  96, 98, 100, 103,
+];
+
+// Japanese Yo Pentatonic (D E G A B) — serene, crystalline, uplifting
+const YO_BAMBOO_MIDI = [
+  62, 64, 67, 69, 71,
+  74, 76, 79, 81, 83,
+  86, 88, 91, 93, 95,
+  98, 100, 103,
+];
+
+// Euphoric Crystal Maj9 progression scale (Fmaj9 -> G6 -> Am9 -> Cmaj9 feel)
+const CRYSTAL_MAJ9_MIDI = [
+  65, 69, 72, 74, 76,
+  79, 81, 83, 84, 86,
+  88, 91, 93, 95, 96,
+  98, 100, 103,
+];
+
+// Bright sparkling Lydian scale for bouncy bubble pops
+const BUBBLE_LYDIAN_MIDI = [
+  72, 74, 76, 78, 79,
+  81, 83, 84, 86, 88,
+  90, 91, 93, 95, 96,
+  98, 100,
 ];
 
 function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-/**
- * Generates a deterministic white-noise buffer once per AudioContext so
- * crisp blade transients and air whooshes sound organic and identical across preview & export.
- */
 const noiseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();
+const impulseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();
 
 function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   const cached = noiseBufferCache.get(ctx);
@@ -44,15 +78,13 @@ function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
 
-  // Deterministic PRNG (Mulberry32) so offline export & live preview share identical crisp timbre
   let seed = 0x51a7c3e9;
   for (let i = 0; i < length; i++) {
     seed |= 0;
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    const rnd = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    data[i] = rnd * 2 - 1;
+    data[i] = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
   }
 
   noiseBufferCache.set(ctx, buffer);
@@ -60,9 +92,55 @@ function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
 }
 
 /**
- * Extracts every single knife strike, 90° knife rotation swish, and completion cadence
- * directly from the deterministic TimelineSchedule — guaranteeing 100% A/V lock.
+ * Deterministic 115ms close-mic wooden tabletop early-reflection studio impulse.
+ * Identical across live preview (AudioContext) and offline MP4 export (OfflineAudioContext).
  */
+function getTabletopImpulse(ctx: BaseAudioContext): AudioBuffer {
+  const cached = impulseBufferCache.get(ctx);
+  if (cached) return cached;
+
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * 0.115);
+  const buf = ctx.createBuffer(2, len, sr);
+  const chL = buf.getChannelData(0);
+  const chR = buf.getChannelData(1);
+
+  const taps = [
+    { ms: 3.2, l: 0.42, r: 0.36 },
+    { ms: 7.4, l: 0.25, r: 0.31 },
+    { ms: 12.8, l: 0.19, r: 0.16 },
+    { ms: 19.5, l: 0.12, r: 0.15 },
+    { ms: 26.2, l: 0.08, r: 0.07 },
+  ];
+  for (const tp of taps) {
+    const idx = Math.min(len - 1, Math.floor((tp.ms / 1000) * sr));
+    chL[idx] += tp.l;
+    chR[idx] += tp.r;
+  }
+
+  let seed = 0x2f6e2b1;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+  };
+
+  let lpL = 0;
+  let lpR = 0;
+  const startTail = Math.floor(sr * 0.012);
+  for (let i = startTail; i < len; i++) {
+    const env = Math.exp(-(i / sr - 0.012) * 34) * 0.11;
+    lpL = lpL * 0.62 + rand() * 0.38;
+    lpR = lpR * 0.62 + rand() * 0.38;
+    chL[i] += lpL * env;
+    chR[i] += lpR * env;
+  }
+
+  impulseBufferCache.set(ctx, buf);
+  return buf;
+}
+
 export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
   const events: SoundEvent[] = [];
   const { passes } = schedule;
@@ -76,7 +154,6 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
       const frac = pass.numCuts > 1 ? i / (pass.numCuts - 1) : 0.5;
       const globalProgress = (pIdx + frac) / totalPasses;
 
-      // 4/4 metrical accent pattern so multi-cut passes have an unmistakable rhythmic pulse
       let accent = 1.0;
       if (pass.numCuts === 2) {
         accent = i === 0 ? 1.0 : 0.88;
@@ -84,7 +161,7 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         if (i === 0 || i === pass.numCuts - 1) {
           accent = 1.0;
         } else if (i % 4 === 0) {
-          accent = 0.94;
+          accent = 0.95;
         } else if (i % 2 === 0) {
           accent = 0.78;
         } else {
@@ -92,11 +169,10 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         }
       }
 
-      // Vertical cuts pan naturally left -> right with the knife; horizontal cuts stay centered with subtle stereo width
       const pan =
         pass.axis === 'vertical'
           ? (frac - 0.5) * 1.1
-          : ((i % 2 === 0 ? -1 : 1) * 0.14);
+          : (i % 2 === 0 ? -1 : 1) * 0.14;
 
       events.push({
         type: 'strike',
@@ -113,7 +189,6 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
       });
     }
 
-    // Subtle metallic-air whoosh during the 90° knife swing between consecutive passes
     const next = passes[pIdx + 1];
     if (next) {
       const gapMid = (pass.endTime + next.startTime) * 0.5;
@@ -133,7 +208,6 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
     }
   }
 
-  // Warm rewarding resolution chime right as the final cut finishes
   const lastPass = passes[passes.length - 1];
   if (lastPass) {
     events.push({
@@ -155,51 +229,97 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
   return events;
 }
 
-/**
- * Picks a musical pentatonic pitch for a strike:
- * - Rises progressively across rounds (building anticipation)
- * - Sweeps gracefully up a melodic phrase within each pass
- * - Horizontal passes answer vertical passes a harmonic step brighter (call & response!)
- */
-function pickStrikeFrequency(ev: SoundEvent): number {
+function pickScaleFrequency(ev: SoundEvent, scale: readonly number[]): number {
   const frac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0;
+  const maxIdx = scale.length - 1;
 
   if (ev.numCuts === 1) {
-    // Round 1: C4 (vertical) -> G4 (horizontal) — iconic resonant 5th interval!
-    return midiToHz(ev.axis === 'vertical' ? 60 : 67);
+    return midiToHz(scale[ev.axis === 'vertical' ? 0 : Math.min(maxIdx, 3)]);
   }
   if (ev.numCuts === 2) {
-    // Round 2: C4 -> E4 (vertical), G4 -> C5 (horizontal)
-    const notes = ev.axis === 'vertical' ? [60, 64] : [67, 72];
-    return midiToHz(notes[ev.cutIndex % 2]);
+    const indices = ev.axis === 'vertical' ? [0, 2] : [3, 5];
+    return midiToHz(scale[Math.min(maxIdx, indices[ev.cutIndex % 2])]);
   }
   if (ev.numCuts === 4) {
-    // Round 3: rising pentatonic 4-note motif + bright answering motif
-    const notes = ev.axis === 'vertical' ? [62, 64, 67, 69] : [67, 69, 72, 74];
-    return midiToHz(notes[ev.cutIndex % 4]);
+    const base = ev.axis === 'vertical' ? 1 : 3;
+    return midiToHz(scale[Math.min(maxIdx, base + (ev.cutIndex % 4))]);
   }
   if (ev.numCuts === 8) {
-    // Round 4: two 4-note rhythmic climbing phrases
-    const baseOffset = ev.axis === 'vertical' ? 2 : 5;
-    const degree = baseOffset + Math.floor((ev.cutIndex / 7) * 6);
-    const midi = PENTATONIC_MIDI[Math.min(PENTATONIC_MIDI.length - 1, degree)];
-    return midiToHz(midi);
+    const base = ev.axis === 'vertical' ? 2 : 5;
+    const step = Math.floor((ev.cutIndex / 7) * 6);
+    return midiToHz(scale[Math.min(maxIdx, base + step)]);
   }
 
-  // Dense passes (16, 32, 64, 128 cuts): silky rising pentatonic cascade with subtle rhythmic wave
-  const roundBase = Math.min(9, 4 + (ev.round - 5) * 2 + (ev.axis === 'horizontal' ? 1 : 0));
-  const span = Math.min(PENTATONIC_MIDI.length - 1 - roundBase, 8);
-  // Blend linear climb with gentle 4-step rhythmic undulation for hypnotic musicality
+  const roundBase = Math.min(maxIdx - 5, 3 + (ev.round - 5) * 2 + (ev.axis === 'horizontal' ? 1 : 0));
+  const span = Math.min(maxIdx - Math.max(0, roundBase), 8);
   const wave = Math.sin(ev.cutIndex * (Math.PI / 2)) * 0.35;
-  const idx = Math.round(
-    Math.max(0, Math.min(PENTATONIC_MIDI.length - 1, roundBase + frac * span + wave)),
-  );
-  return midiToHz(PENTATONIC_MIDI[idx]);
+  const idx = Math.round(Math.max(0, Math.min(maxIdx, Math.max(0, roundBase) + frac * span + wave)));
+  return midiToHz(scale[idx]);
 }
 
-/**
- * Triggers a single sound event at exact WebAudio hardware time `when`.
- */
+function scheduleNoiseBurst(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  t0: number,
+  freq: number,
+  Q: number,
+  dur: number,
+  amp: number,
+  offsetSeed: number,
+  filterType: BiquadFilterType = 'bandpass',
+): void {
+  const src = ctx.createBufferSource();
+  src.buffer = getNoiseBuffer(ctx);
+
+  const flt = ctx.createBiquadFilter();
+  flt.type = filterType;
+  flt.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.45, freq), t0);
+  flt.Q.setValueAtTime(Q, t0);
+
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(amp, t0 + 0.0006);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  const offset = ((Math.abs(offsetSeed) * 19) % 37) * 0.01;
+  src.connect(flt);
+  flt.connect(g);
+  g.connect(dest);
+  src.start(t0, offset, dur + 0.012);
+}
+
+function scheduleTone(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  t0: number,
+  fStart: number,
+  fEnd: number,
+  dur: number,
+  amp: number,
+  wave: OscillatorType = 'sine',
+  attack = 0.001,
+): void {
+  const nyq = ctx.sampleRate * 0.45;
+  if (fStart >= nyq && fEnd >= nyq) return;
+
+  const osc = ctx.createOscillator();
+  osc.type = wave;
+  osc.frequency.setValueAtTime(Math.min(nyq, Math.max(24, fStart)), t0);
+  if (fEnd !== fStart) {
+    osc.frequency.exponentialRampToValueAtTime(Math.min(nyq, Math.max(24, fEnd)), t0 + dur);
+  }
+
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(amp, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  osc.connect(g);
+  g.connect(dest);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.016);
+}
+
 export function triggerSoundEvent(
   ctx: BaseAudioContext,
   destination: AudioNode,
@@ -210,7 +330,6 @@ export function triggerSoundEvent(
   if (style === 'mute') return;
   const t0 = Math.max(ctx.currentTime, when);
 
-  // Stereo panner for spatial blade movement
   const panner =
     typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
   const target: AudioNode = panner ?? destination;
@@ -225,137 +344,120 @@ export function triggerSoundEvent(
   }
 
   if (ev.type === 'finale') {
-    if (style === 'musical') {
-      triggerFinaleChord(ctx, target, t0);
-    }
+    triggerFinaleChord(ctx, target, t0, style);
     return;
   }
 
-  // --- STRIKE SYNTHESIS ---
-  // Automatically tighten decay & trim gain slightly as strike rate increases so 64-cut rolls stay crystal clear!
+  // Smooth density attenuation so 64/128-cut sweeps stay sparkling & clean
   const densityGain =
     ev.numCuts >= 128
-      ? 0.42
+      ? 0.40
       : ev.numCuts >= 64
-        ? 0.52
+        ? 0.50
         : ev.numCuts >= 32
-          ? 0.65
+          ? 0.62
           : ev.numCuts >= 16
-            ? 0.78
+            ? 0.76
             : 1.0;
 
   const masterGain = ev.accent * densityGain;
+  const seed = ev.passIndex * 31 + ev.cutIndex * 17;
+  const prog = ev.globalProgress;
 
-  // 1. Tactile Cutting-Board + Chocolate "Thock" (woody low-mid body impact)
-  {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'triangle';
-
-    // Deeper thud on big thick blocks, tighter snappier tap on fine micro-blocks
-    const startFreq = 260 + ev.globalProgress * 220 + (ev.accent > 0.9 ? 25 : 0);
-    const endFreq = 72 + ev.globalProgress * 95;
-    const bodyDur = Math.max(0.018, Math.min(0.068, ev.cutInterval * 0.72));
-
-    osc.frequency.setValueAtTime(startFreq, t0);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, t0 + bodyDur);
-
-    const thockAmp = (style === 'asmr' ? 0.64 : 0.44) * masterGain;
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(thockAmp, t0 + 0.002);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + bodyDur + 0.012);
-
-    osc.connect(g);
-    g.connect(target);
-    osc.start(t0);
-    osc.stop(t0 + bodyDur + 0.02);
+  if (style === 'bamboo') {
+    // 🎋 Bamboo Kalimba & Wind Chime (Default)
+    const freq = pickScaleFrequency(ev, YO_BAMBOO_MIDI);
+    const bodyDur = Math.max(0.018, Math.min(0.056, ev.cutInterval * 0.62));
+    // Hollow tuned bamboo knock
+    scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.475, bodyDur, 0.28 * masterGain, 'triangle', 0.0007);
+    scheduleNoiseBurst(ctx, target, t0, 2500 + prog * 1800, 5.4, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.34 * masterGain, seed);
+    // Plucked kalimba tine + sparkling wind-chime overtones
+    const tineDec = Math.max(0.055, Math.min(0.32, ev.cutInterval * 1.55 + 0.05));
+    scheduleTone(ctx, target, t0, freq, freq * 0.998, tineDec, 0.31 * masterGain, 'sine', 0.0006);
+    scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.048, tineDec * 0.35), 0.115 * masterGain, 'sine', 0.0004);
+    scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.048 * masterGain, 'sine', 0.0003);
+    return;
   }
 
-  // 2. Crisp Chocolate/Blade "Snick / Crack" transient (bandpass-filtered noise)
-  {
-    const src = ctx.createBufferSource();
-    src.buffer = getNoiseBuffer(ctx);
-
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    // Rise subtly in brightness across the pass and across rounds
-    const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
-    const centerFreq = 2200 + ev.globalProgress * 2400 + passFrac * 700;
-    bp.frequency.setValueAtTime(centerFreq, t0);
-    bp.Q.setValueAtTime(style === 'asmr' ? 1.5 : 2.1, t0);
-
-    const snapDur = Math.max(0.009, Math.min(0.032, ev.cutInterval * 0.45));
-    const g = ctx.createGain();
-    const snapAmp = (style === 'asmr' ? 0.72 : 0.46) * masterGain;
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(snapAmp, t0 + 0.0012);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + snapDur);
-
-    // Random offset into deterministic buffer per strike so consecutive strikes sound organic (no machine-gun phasing)
-    const offset = ((ev.passIndex * 31 + ev.cutIndex * 17) % 37) * 0.01;
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(target);
-    src.start(t0, offset, snapDur + 0.01);
-  }
-
-  // 3. Woody Marimba / Kalimba Musical Cadence Layer
-  if (style === 'musical') {
-    const freq = pickStrikeFrequency(ev);
-    const toneDecay = Math.max(0.045, Math.min(0.24, ev.cutInterval * 1.35 + 0.035));
-
-    // Fundamental warm woody sine
-    const osc1 = ctx.createOscillator();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(freq, t0);
-
-    const g1 = ctx.createGain();
-    const toneAmp = 0.28 * masterGain;
-    g1.gain.setValueAtTime(0.0001, t0);
-    g1.gain.linearRampToValueAtTime(toneAmp, t0 + 0.003);
-    g1.gain.exponentialRampToValueAtTime(0.0001, t0 + toneDecay);
-
-    osc1.connect(g1);
-    g1.connect(target);
-    osc1.start(t0);
-    osc1.stop(t0 + toneDecay + 0.015);
-
-    // Classic marimba 4th-harmonic wooden overtone (3.98x freq, crisp short ping)
-    if (freq * 3.98 < ctx.sampleRate * 0.44) {
-      const osc2 = ctx.createOscillator();
-      osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(freq * 3.98, t0);
-
-      const g2 = ctx.createGain();
-      const overtoneDur = Math.min(0.055, toneDecay * 0.38);
-      g2.gain.setValueAtTime(0.0001, t0);
-      g2.gain.linearRampToValueAtTime(toneAmp * 0.24, t0 + 0.0018);
-      g2.gain.exponentialRampToValueAtTime(0.0001, t0 + overtoneDur);
-
-      osc2.connect(g2);
-      g2.connect(target);
-      osc2.start(t0);
-      osc2.stop(t0 + overtoneDur + 0.01);
+  if (style === 'crystal') {
+    // 💎 Crystal Candy / Glass Marimba
+    const snapDur = Math.max(0.008, Math.min(0.017, ev.cutInterval * 0.35));
+    scheduleNoiseBurst(ctx, target, t0, 5200 + prog * 2800, 2.2, snapDur, 0.44 * masterGain, seed);
+    if (ev.cutInterval > 0.095) {
+      scheduleNoiseBurst(ctx, target, t0 + 0.004, 8200, 2.8, 0.011, 0.28 * masterGain, seed + 3);
     }
-  } else if (style === 'asmr') {
-    // Subtle natural woodblock pitch resonance (gives gentle ASMR rising cadence without obvious melody)
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0;
-    const woodFreq = 520 + ev.globalProgress * 680 + passFrac * 180;
-    osc.frequency.setValueAtTime(woodFreq, t0);
+    const bodyDur = Math.max(0.016, Math.min(0.044, ev.cutInterval * 0.55));
+    scheduleTone(ctx, target, t0 + 0.0018, 290 + prog * 185, 92 + prog * 68, bodyDur, 0.34 * masterGain, 'triangle', 0.0008);
 
-    const woodDur = Math.max(0.016, Math.min(0.052, ev.cutInterval * 0.55));
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(0.14 * masterGain, t0 + 0.0015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + woodDur);
-
-    osc.connect(g);
-    g.connect(target);
-    osc.start(t0);
-    osc.stop(t0 + woodDur + 0.01);
+    const freq = pickScaleFrequency(ev, CRYSTAL_MAJ9_MIDI);
+    const dec = Math.max(0.055, Math.min(0.28, ev.cutInterval * 1.45 + 0.045));
+    scheduleTone(ctx, target, t0, freq, freq, dec, 0.30 * masterGain, 'sine', 0.0008);
+    scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.06, dec * 0.42), 0.13 * masterGain, 'sine', 0.0005);
+    scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.025, 0.065 * masterGain, 'sine', 0.0004);
+    return;
   }
+
+  if (style === 'mahjong') {
+    // ⌨️ Creamy Custom Keyboard Mahjong Thock
+    const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
+    const pitchStep = 1.0 + prog * 0.72 + passFrac * 0.14 + (ev.cutIndex % 4) * 0.025;
+    const bodyDur = Math.max(0.015, Math.min(0.048, ev.cutInterval * 0.65));
+    // Deep creamy switch bottom-out
+    scheduleTone(ctx, target, t0, 355 * pitchStep, 122 * Math.pow(pitchStep, 0.7), bodyDur, 0.62 * masterGain, 'triangle', 0.0006);
+    // Signature jade-tile / PBT cavity ping
+    const cavDur = Math.max(0.011, Math.min(0.029, ev.cutInterval * 0.45));
+    scheduleTone(ctx, target, t0, 940 * pitchStep, 760 * pitchStep, cavDur, 0.34 * masterGain, 'sine', 0.0005);
+    // Double crisp tactile marble click
+    scheduleNoiseBurst(ctx, target, t0, 3900 + prog * 1900, 2.9, 0.011, 0.48 * masterGain, seed);
+    scheduleNoiseBurst(ctx, target, t0 + 0.0018, 6600, 3.5, 0.007, 0.22 * masterGain, seed + 5);
+    return;
+  }
+
+  if (style === 'crispy-asmr') {
+    // 🍫 Ultra-Crisp Multi-Grain Chocolate ASMR
+    const grains = ev.cutInterval > 0.16 ? [0, 0.0028, 0.0068] : ev.cutInterval > 0.065 ? [0, 0.0022] : [0];
+    grains.forEach((off, gi) => {
+      const gf = (gi === 0 ? 3100 : gi === 1 ? 5400 : 8100) + prog * 1800;
+      scheduleNoiseBurst(ctx, target, t0 + off, gf, 1.8 + gi * 0.5, 0.013, (0.58 - gi * 0.11) * masterGain, seed + gi * 4);
+    });
+    const hitT = t0 + (ev.cutInterval > 0.14 ? 0.0055 : 0.001);
+    const bodyDur = Math.max(0.016, Math.min(0.058, ev.cutInterval * 0.65));
+    scheduleTone(ctx, target, hitT, 225 + prog * 145, 74 + prog * 55, bodyDur, 0.58 * masterGain, 'triangle', 0.001);
+    scheduleTone(ctx, target, hitT, 640 + prog * 480, 560 + prog * 420, 0.022, 0.18 * masterGain, 'sine', 0.0007);
+    scheduleNoiseBurst(ctx, target, t0, 9200, 4.0, 0.008, 0.14 * masterGain, seed + 9, 'highpass');
+    return;
+  }
+
+  if (style === 'bubble') {
+    // 🫧 Bouncy Fizzy Bubble Pop + Sparkling Lydian Pluck
+    const fBase = 360 + prog * 460 + (ev.cutIndex % 4) * 52;
+    const popDur = Math.max(0.011, Math.min(0.028, ev.cutInterval * 0.48));
+    scheduleTone(ctx, target, t0, fBase, fBase * 2.65, popDur, 0.44 * masterGain, 'sine', 0.0005);
+    scheduleNoiseBurst(ctx, target, t0, 5800 + prog * 2400, 3.2, 0.009, 0.34 * masterGain, seed);
+
+    let freq = pickScaleFrequency(ev, BUBBLE_LYDIAN_MIDI);
+    if (ev.accent > 0.94 && ev.cutIndex > 0 && freq * 2 < ctx.sampleRate * 0.42) {
+      freq *= 1.5; // playful fifth pop on strong accents
+    }
+    const pDec = Math.max(0.04, Math.min(0.17, ev.cutInterval * 1.15));
+    scheduleTone(ctx, target, t0, freq, freq, pDec, 0.24 * masterGain, 'triangle', 0.0006);
+    return;
+  }
+
+  // 🪵 Original Dry Musical Marimba ('musical')
+  const startFreq = 260 + prog * 220 + (ev.accent > 0.9 ? 25 : 0);
+  const endFreq = 72 + prog * 95;
+  const bodyDur = Math.max(0.018, Math.min(0.068, ev.cutInterval * 0.72));
+  scheduleTone(ctx, target, t0, startFreq, endFreq, bodyDur, 0.44 * masterGain, 'triangle', 0.002);
+
+  const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
+  const snapDur = Math.max(0.009, Math.min(0.032, ev.cutInterval * 0.45));
+  scheduleNoiseBurst(ctx, target, t0, 2200 + prog * 2400 + passFrac * 700, 2.1, snapDur, 0.46 * masterGain, seed);
+
+  const freq = pickScaleFrequency(ev, C_PENTATONIC_MIDI);
+  const toneDecay = Math.max(0.045, Math.min(0.24, ev.cutInterval * 1.35 + 0.035));
+  scheduleTone(ctx, target, t0, freq, freq, toneDecay, 0.28 * masterGain, 'sine', 0.003);
+  scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.055, toneDecay * 0.38), 0.28 * 0.24 * masterGain, 'sine', 0.0018);
 }
 
 function triggerWhoosh(
@@ -371,13 +473,13 @@ function triggerWhoosh(
 
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
-  bp.Q.setValueAtTime(2.6, t0);
-  bp.frequency.setValueAtTime(650, t0);
-  bp.frequency.exponentialRampToValueAtTime(2100, t0 + dur * 0.45);
-  bp.frequency.exponentialRampToValueAtTime(850, t0 + dur);
+  bp.Q.setValueAtTime(style === 'bamboo' ? 3.2 : 2.6, t0);
+  bp.frequency.setValueAtTime(style === 'bubble' ? 900 : 680, t0);
+  bp.frequency.exponentialRampToValueAtTime(style === 'crystal' ? 2800 : 2200, t0 + dur * 0.45);
+  bp.frequency.exponentialRampToValueAtTime(880, t0 + dur);
 
   const g = ctx.createGain();
-  const amp = style === 'asmr' ? 0.14 : 0.095;
+  const amp = style === 'crispy-asmr' ? 0.14 : 0.10;
   g.gain.setValueAtTime(0.0001, t0);
   g.gain.linearRampToValueAtTime(amp, t0 + dur * 0.42);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
@@ -392,32 +494,57 @@ function triggerFinaleChord(
   ctx: BaseAudioContext,
   target: AudioNode,
   t0: number,
+  style: SoundStyle,
 ): void {
-  // Warm, gentle Cmaj9 wooden harp bloom (C5, G5, D6, E6)
-  const chordMidi = [72, 79, 86, 88];
-  chordMidi.forEach((midi, idx) => {
-    const start = t0 + idx * 0.038;
-    const dur = 1.25 - idx * 0.1;
+  if (style === 'crispy-asmr' || style === 'mute') return;
 
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(midiToHz(midi), start);
+  const chords: Record<Exclude<SoundStyle, 'crispy-asmr' | 'mute'>, number[]> = {
+    bamboo: [74, 81, 86, 91, 93],
+    crystal: [72, 79, 83, 86, 91],
+    mahjong: [72, 79, 84],
+    bubble: [72, 76, 78, 83, 88],
+    musical: [72, 79, 86, 88],
+  };
 
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, start);
-    g.gain.linearRampToValueAtTime(0.11, start + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-
-    osc.connect(g);
-    g.connect(target);
-    osc.start(start);
-    osc.stop(start + dur + 0.02);
+  const notes = chords[style];
+  notes.forEach((midi, idx) => {
+    const start = t0 + idx * 0.036;
+    const dur = 1.18 - idx * 0.09;
+    const amp = style === 'mahjong' ? 0.075 : 0.11;
+    scheduleTone(ctx, target, start, midiToHz(midi), midiToHz(midi), dur, amp, 'sine', 0.008);
   });
+}
+
+function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal: number) {
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-6, 0);
+  compressor.knee.setValueAtTime(10, 0);
+  compressor.ratio.setValueAtTime(4.5, 0);
+  compressor.attack.setValueAtTime(0.0012, 0);
+  compressor.release.setValueAtTime(0.09, 0);
+
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(outputGainVal, 0);
+  compressor.connect(master);
+  master.connect(ctx.destination);
+
+  const inputBus = ctx.createGain();
+  inputBus.connect(compressor);
+
+  const wetGain = ctx.createGain();
+  wetGain.gain.setValueAtTime(style === 'musical' ? 0 : 0.19, 0);
+  const convolver = ctx.createConvolver();
+  convolver.buffer = getTabletopImpulse(ctx);
+  inputBus.connect(convolver);
+  convolver.connect(wetGain);
+  wetGain.connect(compressor);
+
+  return { inputBus, master, wetGain };
 }
 
 /**
  * Renders the full 30.00-second stereo AudioBuffer offline with sample-accurate
- * timing for MP4 muxing via WebCodecs AudioEncoder.
+ * timing and studio tabletop early reflections for MP4 AAC muxing.
  */
 export async function renderOfflineAudioTrack(
   schedule: TimelineSchedule,
@@ -428,24 +555,12 @@ export async function renderOfflineAudioTrack(
 
   const totalSamples = Math.ceil(schedule.duration * sampleRate);
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
-
-  const compressor = offline.createDynamicsCompressor();
-  compressor.threshold.setValueAtTime(-6, 0);
-  compressor.knee.setValueAtTime(10, 0);
-  compressor.ratio.setValueAtTime(4.5, 0);
-  compressor.attack.setValueAtTime(0.0015, 0);
-  compressor.release.setValueAtTime(0.10, 0);
-
-  const master = offline.createGain();
-  master.gain.setValueAtTime(1.22, 0);
-
-  compressor.connect(master);
-  master.connect(offline.destination);
+  const { inputBus } = createMasterBus(offline, style, 1.2);
 
   const events = buildSoundEvents(schedule);
   for (const ev of events) {
     if (ev.time < schedule.duration) {
-      triggerSoundEvent(offline, compressor, ev, ev.time, style);
+      triggerSoundEvent(offline, inputBus, ev, ev.time, style);
     }
   }
 
@@ -453,16 +568,17 @@ export async function renderOfflineAudioTrack(
 }
 
 /**
- * Sub-millisecond lookahead audio scheduler for real-time browser preview.
- * Prevents dropped or jittery hits even at 64/128 cuts per pass!
+ * Sub-millisecond lookahead audio scheduler for real-time preview + instant panel audition.
  */
 export class LiveAudioController {
   private ctx: AudioContext | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
+  private inputBus: GainNode | null = null;
   private masterGain: GainNode | null = null;
+  private wetGain: GainNode | null = null;
+  private auditionGain: GainNode | null = null;
 
   private events: SoundEvent[] = [];
-  private style: SoundStyle = 'musical';
+  private style: SoundStyle = 'bamboo';
   private volume = 0.85;
   private lastScheduledTimelineTime = -1;
   private nextEventCursor = 0;
@@ -474,23 +590,21 @@ export class LiveAudioController {
 
   setStyle(style: SoundStyle): void {
     this.style = style;
-    if (this.masterGain && this.ctx) {
-      const targetGain = style === 'mute' ? 0 : this.volume;
+    if (this.masterGain && this.wetGain && this.ctx) {
+      const targetGain = style === 'mute' ? 0 : this.volume * 1.12;
       this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.015);
+      this.wetGain.gain.setTargetAtTime(style === 'musical' ? 0 : 0.19, this.ctx.currentTime, 0.02);
     }
   }
 
   setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.masterGain && this.ctx) {
-      const targetGain = this.style === 'mute' ? 0 : this.volume;
+      const targetGain = this.style === 'mute' ? 0 : this.volume * 1.12;
       this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.015);
     }
   }
 
-  /**
-   * Call on any user interaction (Play, click, drag) to unlock browser WebAudio policy.
-   */
   unlock(): boolean {
     if (typeof window === 'undefined') return false;
     if (!this.ctx) {
@@ -499,22 +613,14 @@ export class LiveAudioController {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return false;
       this.ctx = new AudioCtx();
-
-      this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.setValueAtTime(-6, this.ctx.currentTime);
-      this.compressor.knee.setValueAtTime(10, this.ctx.currentTime);
-      this.compressor.ratio.setValueAtTime(4.5, this.ctx.currentTime);
-      this.compressor.attack.setValueAtTime(0.0015, this.ctx.currentTime);
-      this.compressor.release.setValueAtTime(0.10, this.ctx.currentTime);
-
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.setValueAtTime(
-        this.style === 'mute' ? 0 : this.volume * 1.15,
-        this.ctx.currentTime,
+      const bus = createMasterBus(
+        this.ctx,
+        this.style,
+        this.style === 'mute' ? 0 : this.volume * 1.12,
       );
-
-      this.compressor.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+      this.inputBus = bus.inputBus;
+      this.masterGain = bus.master;
+      this.wetGain = bus.wetGain;
     }
 
     if (this.ctx.state === 'suspended') {
@@ -528,11 +634,79 @@ export class LiveAudioController {
   }
 
   /**
-   * Resets internal event cursor on seek, pause, or loop restart.
+   * Plays a crisp 2.4-second showcase snippet (heavy chop -> whoosh -> 4-beat -> rapid crescendo -> finale)
+   * so users can audition any sound pack right from the sidebar dropdown even while paused.
    */
+  audition(style: SoundStyle): void {
+    if (style === 'mute') return;
+    this.unlock();
+    if (!this.ctx || !this.inputBus || !this.wetGain) return;
+
+    const now = this.ctx.currentTime;
+    // Smoothly silence any previous audition without clicking
+    if (this.auditionGain) {
+      const prev = this.auditionGain;
+      prev.gain.cancelScheduledValues(now);
+      prev.gain.setValueAtTime(prev.gain.value, now);
+      prev.gain.linearRampToValueAtTime(0.0001, now + 0.02);
+      setTimeout(() => {
+        try {
+          prev.disconnect();
+        } catch {
+          // ignore already disconnected
+        }
+      }, 40);
+    }
+
+    this.wetGain.gain.setTargetAtTime(style === 'musical' ? 0 : 0.19, now, 0.01);
+
+    const bus = this.ctx.createGain();
+    bus.gain.setValueAtTime(1.0, now);
+    bus.connect(this.inputBus);
+    this.auditionGain = bus;
+
+    const t0 = now + 0.02;
+    const demoEvents: SoundEvent[] = [
+      { type: 'strike', time: 0.0, passIndex: 0, round: 1, axis: 'vertical', cutIndex: 0, numCuts: 1, cutInterval: 0.45, pan: 0, accent: 1, globalProgress: 0.06 },
+      { type: 'whoosh', time: 0.34, passIndex: 0, round: 1, axis: 'vertical', cutIndex: 0, numCuts: 1, cutInterval: 0.25, pan: 0.2, accent: 0.8, globalProgress: 0.12 },
+      // 4 rhythmic cuts
+      ...[0, 1, 2, 3].map((i): SoundEvent => ({
+        type: 'strike',
+        time: 0.54 + i * 0.17,
+        passIndex: 4,
+        round: 3,
+        axis: 'vertical',
+        cutIndex: i,
+        numCuts: 4,
+        cutInterval: 0.17,
+        pan: (i / 3 - 0.5) * 0.85,
+        accent: i === 0 ? 1 : i === 2 ? 0.85 : 0.72,
+        globalProgress: 0.25 + i * 0.05,
+      })),
+      // 16-cut crisp crescendo sweep
+      ...Array.from({ length: 16 }, (_, i): SoundEvent => ({
+        type: 'strike',
+        time: 1.32 + i * 0.056,
+        passIndex: 10,
+        round: 6,
+        axis: 'horizontal',
+        cutIndex: i,
+        numCuts: 16,
+        cutInterval: 0.056,
+        pan: (i / 15 - 0.5) * 1.0,
+        accent: i === 0 || i === 15 ? 1 : i % 4 === 0 ? 0.95 : i % 2 === 0 ? 0.76 : 0.64,
+        globalProgress: 0.55 + (i / 15) * 0.45,
+      })),
+      { type: 'finale', time: 1.32 + 16 * 0.056 + 0.04, passIndex: 11, round: 6, axis: 'horizontal', cutIndex: 0, numCuts: 1, cutInterval: 1, pan: 0, accent: 1, globalProgress: 1 },
+    ];
+
+    for (const ev of demoEvents) {
+      triggerSoundEvent(this.ctx, bus, ev, t0 + ev.time, style);
+    }
+  }
+
   reset(timelineTime: number): void {
     this.lastScheduledTimelineTime = timelineTime - 0.0005;
-    // Binary/linear advance to first event strictly after timelineTime
     let idx = 0;
     while (idx < this.events.length && this.events[idx].time < timelineTime - 0.0005) {
       idx++;
@@ -540,15 +714,10 @@ export class LiveAudioController {
     this.nextEventCursor = idx;
   }
 
-  /**
-   * Called every animation frame during playback. Schedules all events within
-   * a 45ms lookahead window onto the hardware WebAudio clock for zero jitter.
-   */
   update(currentTimelineTime: number): void {
-    if (this.style === 'mute' || !this.ctx || !this.compressor) return;
+    if (this.style === 'mute' || !this.ctx || !this.inputBus) return;
     if (this.ctx.state !== 'running') return;
 
-    // Handle loop wraparound or backward jump
     if (currentTimelineTime + 0.05 < this.lastScheduledTimelineTime) {
       this.reset(currentTimelineTime);
     }
@@ -563,7 +732,7 @@ export class LiveAudioController {
 
       if (ev.time > this.lastScheduledTimelineTime) {
         const delta = Math.max(0, ev.time - currentTimelineTime);
-        triggerSoundEvent(this.ctx, this.compressor, ev, nowAudio + delta, this.style);
+        triggerSoundEvent(this.ctx, this.inputBus, ev, nowAudio + delta, this.style);
       }
       this.nextEventCursor++;
     }
@@ -575,8 +744,10 @@ export class LiveAudioController {
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
-      this.compressor = null;
+      this.inputBus = null;
       this.masterGain = null;
+      this.wetGain = null;
+      this.auditionGain = null;
     }
   }
 }

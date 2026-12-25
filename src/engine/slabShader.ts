@@ -3,7 +3,7 @@ import type { MaterialStyle } from './types';
 
 /**
  * Shared GLSL snippet for analytic soft directional shadow cast by the knife
- * onto any horizontal surface (both slab top and wooden tabletop).
+ * onto any horizontal surface (both slab top and photorealistic tabletop).
  */
 export const KNIFE_SHADOW_GLSL = /* glsl */ `
 uniform vec3 uLightDir;
@@ -22,9 +22,6 @@ float computeKnifeShadow(vec3 worldPos) {
   float tRay = max(0.0, dy) / max(0.2, uLightDir.y);
   vec2 hitXZ = worldPos.xz + uLightDir.xz * tRay;
 
-  // Transform hitXZ into knife local space (inverse rotY around +Y)
-  // Forward rotation: x' = x*c + z*s, z' = -x*s + z*c
-  // Inverse rotation: lx = dx*c - dz*s, lz = dx*s + dz*c
   vec2 d = hitXZ - uKnifePos.xz;
   float c = cos(uKnifeRotY);
   float s = sin(uKnifeRotY);
@@ -42,22 +39,32 @@ float computeKnifeShadow(vec3 worldPos) {
   float shadowMask = 1.0 - smoothstep(0.0, penumbra, distToCenter);
 
   // Stronger, crisper shadow when blade is close; softer when lifted high
-  float darkness = mix(0.58, 0.36, clamp(tRay * 0.72, 0.0, 1.0));
+  float darkness = mix(0.58, 0.34, clamp(tRay * 0.72, 0.0, 1.0));
   return 1.0 - shadowMask * darkness * uKnifeVisible;
 }
 `;
 
-export function getMaterialStyleParams(style: MaterialStyle): THREE.Vector4 {
-  // (roughness/shininess-factor, specStrength, bevelScale, creviceDarkness)
-  switch (style) {
-    case 'clay':
-      return new THREE.Vector4(22.0, 0.18, 1.08, 0.72);
-    case 'glossy':
-      return new THREE.Vector4(92.0, 0.56, 0.96, 0.84);
-    case 'chocolate':
-    default:
-      return new THREE.Vector4(44.0, 0.34, 1.0, 0.82);
-  }
+export interface MaterialPresetMeta {
+  id: MaterialStyle;
+  index: number;
+  icon: string;
+  label: string;
+  shortLabel: string;
+}
+
+export const MATERIAL_PRESETS: readonly MaterialPresetMeta[] = [
+  { id: 'chocolate', index: 0, icon: '🍫', label: '经典黑巧', shortLabel: '黑巧' },
+  { id: 'jelly', index: 1, icon: '🍓', label: '水晶果冻', shortLabel: '果冻' },
+  { id: 'sugar-frost', index: 2, icon: '🧊', label: '磨砂冰糖', shortLabel: '冰糖' },
+  { id: 'ceramic', index: 3, icon: '🏺', label: '窑变釉瓷', shortLabel: '釉瓷' },
+  { id: 'clay', index: 4, icon: '🧁', label: '软陶黏土', shortLabel: '软陶' },
+  { id: 'kinetic-sand', index: 5, icon: '🏜️', label: '太空动力沙', shortLabel: '动力沙' },
+  { id: 'metallic-candy', index: 6, icon: '🪩', label: '糖果金属', shortLabel: '糖果金属' },
+];
+
+export function getMaterialStyleIndex(style: MaterialStyle): number {
+  const found = MATERIAL_PRESETS.find((m) => m.id === style);
+  return found ? found.index : 0;
 }
 
 const SLAB_TOP_VERTEX = /* glsl */ `
@@ -87,7 +94,7 @@ uniform float uFirstCutTime;
 uniform float uCutInterval;
 uniform float uSplitDuration;
 uniform float uPassActive;
-uniform vec4 uMaterialParams; // (shininess, specStrength, bevelScale, creviceDarkness)
+uniform float uMaterialIndex; // 0=chocolate, 1=jelly, 2=sugar-frost, 3=ceramic, 4=clay, 5=kinetic-sand, 6=metallic-candy
 
 varying vec2 vImgUv;
 varying vec3 vWorldPos;
@@ -98,42 +105,116 @@ vec3 srgbToLinear(vec3 c) {
   return pow(max(c, vec3(0.0)), vec3(2.2));
 }
 
-// Compute isotropic pillow-bevel height [0..1] for a given grid resolution
-float gridBevelHeight(vec2 uv, vec2 grid, float pxSize, float bevelScale) {
+float hash21(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
+
+// Compute material-specific bevel height [0..1] for any grid resolution (1x1 -> 256x256)
+float gridBevelHeight(vec2 uv, vec2 grid, float pxSize, float m) {
   vec2 cell = 1.0 / grid;
   float minDim = min(cell.x, cell.y);
 
-  // Lush rounded-chocolate bevel & gap proportions calibrated across 1x1 -> 256x256
+  // Per-material bevel & gap geometry parameters
+  float bevelScale = (m > 0.5 && m < 1.5) ? 1.44 : // jelly plump cushion
+                     (m > 1.5 && m < 2.5) ? 0.78 : // sugar crisp cube
+                     (m > 2.5 && m < 3.5) ? 0.90 : // ceramic glazed shoulder
+                     (m > 3.5 && m < 4.5) ? 1.20 : // clay plush handmade
+                     (m > 4.5 && m < 5.5) ? 0.64 : // kinetic sand sharp 45-deg cut
+                     (m > 5.5)            ? 0.74 : // metallic CNC chamfer
+                     1.02;                         // classic chocolate
+
+  float gapMul = (m > 4.5 && m < 5.5) ? 0.65 : (m > 0.5 && m < 1.5) ? 0.85 : 1.0;
   float bevelW = min(minDim * 0.30, 0.032 * pow(minDim, 0.44)) * bevelScale;
-  float gapW = min(minDim * 0.068, 0.0072 * pow(minDim, 0.36));
+  float gapW = min(minDim * 0.068, 0.0072 * pow(minDim, 0.36)) * gapMul;
 
   vec2 cellIdx = floor(uv * grid);
   vec2 localFrac = fract(uv * grid);
   vec2 localUv = (localFrac - 0.5) * cell;
 
+  // Subtle organic hand-molded rim wobble for polymer clay (attenuated at ultra-dense grids)
+  if (m > 3.5 && m < 4.5) {
+    float wobbleFade = smoothstep(0.008, 0.05, minDim);
+    localUv += vec2(sin(uv.y * 46.0 + cellIdx.x), cos(uv.x * 46.0 + cellIdx.y)) * minDim * 0.015 * wobbleFade;
+  }
+
   vec2 halfSize = max(cell * 0.5 - vec2(gapW * 0.5), vec2(1e-5));
-  float cornerR = min(bevelW * 1.12, min(halfSize.x, halfSize.y) * 0.72);
+  float cornerMul = (m > 0.5 && m < 1.5) ? 1.32 :
+                    (m > 4.5 && m < 5.5) ? 0.32 :
+                    (m > 5.5)            ? 0.44 :
+                    (m > 1.5 && m < 2.5) ? 0.50 : 1.12;
+  float cornerR = min(bevelW * cornerMul, min(halfSize.x, halfSize.y) * 0.74);
 
   vec2 q = abs(localUv) - (halfSize - vec2(cornerR));
   float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cornerR;
 
-  // Analytic AA margin scaled to pixel footprint to prevent moire at 128x128 / 256x256
   float aa = pxSize * 0.65;
   float insideMask = smoothstep(aa, -aa, sd);
   float t = clamp(-sd / max(bevelW, pxSize * 1.15), 0.0, 1.0);
 
-  // Plump rounded chocolate shoulder transitioning smoothly into pillowed top face
-  float shoulder = 1.0 - pow(1.0 - t, 2.55);
+  // Per-material cross-section bevel silhouette
+  float shoulder;
+  if (m > 0.5 && m < 1.5) {
+    // Plump spherical cushion for translucent jelly/gummy
+    shoulder = sqrt(max(0.0, 1.0 - (1.0 - t) * (1.0 - t)));
+  } else if ((m > 1.5 && m < 2.5) || (m > 4.5 && m < 5.5) || m > 5.5) {
+    // Crisp 45-degree chamfer for sugar crystal, kinetic sand & CNC candy metal
+    shoulder = mix(t, 1.0 - pow(1.0 - t, 1.45), 0.35);
+  } else if (m > 2.5 && m < 3.5) {
+    // Tight glazed ceramic tile shoulder
+    shoulder = 1.0 - pow(1.0 - t, 3.35);
+  } else {
+    // Classic rounded chocolate / plush clay
+    shoulder = 1.0 - pow(1.0 - t, 2.55);
+  }
 
-  // Gentle pillow crown across the center of each block
   vec2 centered = (localFrac - 0.5) * 2.0;
-  float dome = 1.0 - 0.065 * dot(centered, centered);
+  float domeAmt = (m > 0.5 && m < 1.5) ? 0.13 :
+                  (m > 3.5 && m < 4.5) ? 0.095 :
+                  (m > 4.5)            ? 0.014 :
+                  (m > 1.5 && m < 2.5) ? 0.018 : 0.065;
+  float dome = 1.0 - domeAmt * dot(centered, centered);
 
   // Tiny deterministic per-tile micro-variation
   float tileHash = fract(sin(dot(cellIdx, vec2(127.1, 311.7))) * 43758.5453);
   float micro = 1.0 + (tileHash - 0.5) * 0.008;
 
   return insideMask * shoulder * dome * micro;
+}
+
+float materialMicroRelief(vec2 uv, float m, float fade) {
+  if (fade <= 0.001) return 0.0;
+  if (m > 1.5 && m < 2.5) {
+    // Sugar frost micro-crystals
+    return (valueNoise(uv * 190.0) - 0.5) * 0.038 * fade;
+  }
+  if (m > 3.5 && m < 4.5) {
+    // Matte polymer clay micro-pores
+    return (valueNoise(uv * 155.0) - 0.5) * 0.024 * fade;
+  }
+  if (m > 4.5 && m < 5.5) {
+    // Dense dual-scale kinetic sand grains
+    float g1 = valueNoise(uv * 235.0);
+    float g2 = valueNoise(uv * 460.0);
+    return ((g1 * 0.65 + g2 * 0.35) - 0.5) * 0.088 * fade;
+  }
+  if (m > 5.5) {
+    // Anisotropic brushed metal micro-lines
+    return (valueNoise(vec2(uv.x * 280.0, uv.y * 26.0)) - 0.5) * 0.016 * fade;
+  }
+  return 0.0;
 }
 
 float computeSplitT(vec2 uv) {
@@ -143,99 +224,172 @@ float computeSplitT(vec2 uv) {
   float idx = clamp(floor(axisCoord * countBefore), 0.0, countBefore - 1.0);
   float tCut = uFirstCutTime + idx * uCutInterval;
   float raw = clamp((uTime - tCut) / max(0.001, uSplitDuration), 0.0, 1.0);
-  // Ease-out cubic: crisp immediate cut opening, smooth settle
   return 1.0 - pow(1.0 - raw, 3.0);
 }
 
-float blendedHeight(vec2 uv, float splitT, float pxSize, float bevelScale) {
+float blendedHeight(vec2 uv, float splitT, float pxSize, float m) {
   if (splitT <= 0.0001) {
-    return gridBevelHeight(uv, uGridBefore, pxSize, bevelScale);
+    return gridBevelHeight(uv, uGridBefore, pxSize, m);
   }
   if (splitT >= 0.9999) {
-    return gridBevelHeight(uv, uGridAfter, pxSize, bevelScale);
+    return gridBevelHeight(uv, uGridAfter, pxSize, m);
   }
-  float h0 = gridBevelHeight(uv, uGridBefore, pxSize, bevelScale);
-  float h1 = gridBevelHeight(uv, uGridAfter, pxSize, bevelScale);
+  float h0 = gridBevelHeight(uv, uGridBefore, pxSize, m);
+  float h1 = gridBevelHeight(uv, uGridAfter, pxSize, m);
   return mix(h0, h1, splitT);
 }
 
 void main() {
   vec2 uv = clamp(vImgUv, 0.0001, 0.9999);
+  float m = uMaterialIndex;
 
-  // Compute screen-space UV footprint once for analytic anti-aliasing
   vec2 fw = fwidth(vImgUv);
   float pxSize = max(max(fw.x, fw.y), 1e-5);
 
   float splitT = computeSplitT(uv);
-  float bevelScale = uMaterialParams.z;
-
-  // Height & band-limited finite-difference surface normal
-  float hCenter = blendedHeight(uv, splitT, pxSize, bevelScale);
-
-  // Use a step wide enough to avoid subpixel aliasing yet sharp enough for crisp bevels
   vec2 activeGrid = mix(uGridBefore, uGridAfter, step(0.5, splitT));
   float minDim = 1.0 / max(activeGrid.x, activeGrid.y);
+
+  // Fade surface micro-relief cleanly at extreme grid densities (64x64+) to preserve crisp pixel art
+  float densityFactor = smoothstep(0.06, 0.006, minDim);
+  float reliefFade = mix(1.0, 0.22, densityFactor);
+
+  float hBase = blendedHeight(uv, splitT, pxSize, m);
   float eps = clamp(max(pxSize * 0.45, minDim * 0.014), 0.00025, 0.0025);
 
-  float hR = blendedHeight(clamp(uv + vec2(eps, 0.0), 0.0001, 0.9999), splitT, pxSize, bevelScale);
-  float hL = blendedHeight(clamp(uv - vec2(eps, 0.0), 0.0001, 0.9999), splitT, pxSize, bevelScale);
-  float hD = blendedHeight(clamp(uv + vec2(0.0, eps), 0.0001, 0.9999), splitT, pxSize, bevelScale);
-  float hU = blendedHeight(clamp(uv - vec2(0.0, eps), 0.0001, 0.9999), splitT, pxSize, bevelScale);
+  float hR = blendedHeight(clamp(uv + vec2(eps, 0.0), 0.0001, 0.9999), splitT, pxSize, m)
+           + materialMicroRelief(uv + vec2(eps, 0.0), m, reliefFade) * smoothstep(0.05, 0.35, hBase);
+  float hL = blendedHeight(clamp(uv - vec2(eps, 0.0), 0.0001, 0.9999), splitT, pxSize, m)
+           + materialMicroRelief(uv - vec2(eps, 0.0), m, reliefFade) * smoothstep(0.05, 0.35, hBase);
+  float hD = blendedHeight(clamp(uv + vec2(0.0, eps), 0.0001, 0.9999), splitT, pxSize, m)
+           + materialMicroRelief(uv + vec2(0.0, eps), m, reliefFade) * smoothstep(0.05, 0.35, hBase);
+  float hU = blendedHeight(clamp(uv - vec2(0.0, eps), 0.0001, 0.9999), splitT, pxSize, m)
+           + materialMicroRelief(uv - vec2(0.0, eps), m, reliefFade) * smoothstep(0.05, 0.35, hBase);
 
-  // Normal strength: crisp tactile bevel highlights at low/mid grids, silky at 128x128/256x256
-  float slopeGain = 0.036 * clamp(pow(minDim, 0.44) * 2.35, 0.16, 1.0);
-  // Attenuate gradient when pixel size approaches cell size (anti-moire)
+  float matSlopeMul = (m > 4.5 && m < 5.5) ? 1.18 : (m > 0.5 && m < 1.5) ? 1.10 : 1.0;
+  float slopeGain = 0.036 * matSlopeMul * clamp(pow(minDim, 0.44) * 2.35, 0.16, 1.0);
   float nyFade = 1.0 / (1.0 + (pxSize / max(minDim * 0.28, 1e-5)) * 1.15);
   float dHx = ((hR - hL) / (2.0 * eps)) * slopeGain * nyFade;
   float dHz = ((hD - hU) / (2.0 * eps)) * slopeGain * nyFade;
 
-  // World-space normal (+X right, +Y up, +Z down/toward imgUv.y=1)
   vec3 N = normalize(vec3(-dHx, 1.0, -dHz));
 
-  // Sample crisp nearest-cell color before & after cut in linear light space
+  // Crisp linear-light cell color morph before -> after cut
   vec3 colBefore = srgbToLinear(texture2D(uTexBefore, uv).rgb);
   vec3 colAfter = srgbToLinear(texture2D(uTexAfter, uv).rgb);
   vec3 baseColor = mix(colBefore, colAfter, smoothstep(0.0, 1.0, splitT));
 
-  // Lighting vectors (world space)
   vec3 L = normalize(uLightDir);
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 H = normalize(L + V);
-
-  // Diffuse + warm top-left fill + subtle shadow lift
   float NdotL = max(dot(N, L), 0.0);
-  float wrapDiff = clamp((dot(N, L) + 0.24) / 1.24, 0.0, 1.0);
+  float NdotH = max(dot(N, H), 0.0);
+  float NdotV = max(dot(N, V), 0.0);
+  float fresnel = pow(1.0 - NdotV, 3.0);
 
-  // Specular highlight (chocolate/clay/glossy)
-  float shininess = uMaterialParams.x;
-  float specStrength = uMaterialParams.y;
-  float spec = pow(max(dot(N, H), 0.0), shininess) * specStrength;
-
-  // Soft rim sheen on top-left bevel catches studio light
-  float broadSpec = pow(max(dot(N, H), 0.0), 10.0) * specStrength * 0.28;
-
-  // Scale crevice depth gently at ultra-dense grids (64x64+) so the final portrait stays bright & vibrant
-  float densityFactor = smoothstep(0.06, 0.006, minDim);
-  float creviceDarkness = mix(uMaterialParams.w, uMaterialParams.w * 0.48, densityFactor);
-  float ao = mix(1.0 - creviceDarkness, 1.0, smoothstep(0.0, 0.68, hCenter));
-
-  // Subtle global studio illumination gradient across the slab (brighter top-left)
   float studioGrad = 1.06 - 0.10 * ((uv.x + uv.y) * 0.5);
-
-  // Knife dynamic soft shadow projected onto slab top
   float knifeShadow = computeKnifeShadow(vWorldPos);
+  float topMask = smoothstep(0.08, 0.56, hBase);
 
-  vec3 ambient = baseColor * vec3(0.38, 0.36, 0.34) * ao;
-  vec3 direct = baseColor * vec3(0.95, 0.93, 0.90) * (0.28 + 0.78 * wrapDiff) * ao;
-  vec3 specular = vec3(1.0, 0.96, 0.90) * (spec + broadSpec) * smoothstep(0.10, 0.62, hCenter) * NdotL;
+  // Subtle fresh cut-seam glint right as the blade slices open a cell
+  float cutFlash = sin(clamp(splitT, 0.0, 1.0) * 3.14159) * (1.0 - smoothstep(0.10, 0.62, hBase)) * uPassActive;
 
-  vec3 finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
+  vec3 finalLinear;
 
-  // Inner gap darkening (deep chocolate grooves early, delicate mosaic separation at 128x128)
-  float gapFloor = mix(0.22, 0.58, densityFactor);
-  finalLinear *= mix(gapFloor, 1.0, smoothstep(0.0, 0.26, hCenter));
+  if (m < 0.5) {
+    // 0. Classic Belgian Chocolate (satin cocoa sheen + plump pillow bevel)
+    float wrapDiff = clamp((dot(N, L) + 0.24) / 1.24, 0.0, 1.0);
+    float crevice = mix(0.82, 0.38, densityFactor);
+    float ao = mix(1.0 - crevice, 1.0, smoothstep(0.0, 0.68, hBase));
+    float spec = pow(NdotH, 46.0) * 0.35 + pow(NdotH, 10.0) * 0.10;
+    vec3 ambient = baseColor * vec3(0.38, 0.36, 0.34) * ao;
+    vec3 direct = baseColor * vec3(0.95, 0.93, 0.90) * (0.28 + 0.78 * wrapDiff) * ao;
+    vec3 specular = vec3(1.0, 0.96, 0.90) * spec * topMask * NdotL;
+    finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.22, 0.58, densityFactor), 1.0, smoothstep(0.0, 0.26, hBase));
+  } else if (m < 1.5) {
+    // 1. Translucent Crystal Jelly / Gummy (SSS edge glow + wet glassy Fresnel)
+    vec3 juicy = mix(baseColor, pow(max(baseColor, vec3(0.001)), vec3(0.78)) * 1.22, 0.42);
+    float ao = mix(mix(0.56, 0.78, densityFactor), 1.0, smoothstep(0.0, 0.56, hBase));
+    float sss = (pow(1.0 - NdotV, 1.75) * 0.40 + smoothstep(0.16, 0.85, 1.0 - hBase) * 0.26) * (0.55 + 0.45 * NdotL);
+    vec3 R = reflect(-V, N);
+    float softbox = smoothstep(0.58, 0.86, dot(R, normalize(vec3(-0.38, 0.86, -0.34))));
+    float wetSpec = pow(NdotH, 165.0) * 0.96 + pow(NdotH, 26.0) * 0.22;
+    vec3 ambient = juicy * vec3(0.42, 0.40, 0.38) * ao + juicy * vec3(1.16, 1.06, 0.95) * sss * 0.65;
+    vec3 direct = juicy * (0.26 + 0.74 * NdotL) * ao + juicy * sss * 0.45;
+    vec3 specular = vec3(1.0, 0.99, 0.97) * (wetSpec + softbox * 0.25 + fresnel * 0.30) * topMask;
+    finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.46, 0.72, densityFactor), 1.0, smoothstep(0.0, 0.22, hBase));
+  } else if (m < 2.5) {
+    // 2. Frosted Sugar Crystal (angular cube + twinkling diamond sugar glints + frosty rim)
+    float ao = mix(mix(0.48, 0.72, densityFactor), 1.0, smoothstep(0.0, 0.62, hBase));
+    float frostAmt = (0.14 + 0.24 * fresnel + 0.16 * (1.0 - smoothstep(0.24, 0.84, hBase))) * mix(1.0, 0.45, densityFactor);
+    vec3 frostCol = mix(baseColor, vec3(0.96, 0.97, 0.99), frostAmt);
+    float wrapDiff = clamp((dot(N, L) + 0.34) / 1.34, 0.0, 1.0);
+    // View-dependent sugar crystal micro-sparkles reacting smoothly to camera breathing
+    vec2 spCell = floor(uv * 260.0);
+    float rnd = hash21(spCell);
+    float glintPhase = fract(rnd * 17.3 + dot(V.xz + L.xz, vec2(2.4, -2.9)));
+    float sparkle = pow(max(0.0, 1.0 - abs(glintPhase - 0.5) * 9.5), 3.0) * smoothstep(0.66, 0.98, rnd) * topMask * reliefFade;
+    vec3 ambient = frostCol * 0.42 * ao;
+    vec3 direct = frostCol * (0.28 + 0.72 * wrapDiff) * ao;
+    vec3 specular = vec3(1.0, 0.99, 0.97) * (pow(NdotH, 34.0) * 0.16 * NdotL + sparkle * 1.35);
+    finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.38, 0.66, densityFactor), 1.0, smoothstep(0.0, 0.24, hBase));
+  } else if (m < 3.5) {
+    // 3. Glazed Ceramic Tile (crisp shoulder + dual-lobe clearcoat studio softbox reflection)
+    float ao = mix(mix(0.18, 0.55, densityFactor), 1.0, smoothstep(0.0, 0.58, hBase));
+    vec3 R = reflect(-V, N);
+    float strip1 = smoothstep(0.70, 0.90, dot(R, normalize(vec3(-0.42, 0.85, -0.32))));
+    float strip2 = smoothstep(0.82, 0.96, dot(R, normalize(vec3(0.45, 0.82, 0.28)))) * 0.42;
+    float clearcoat = pow(NdotH, 190.0) * 0.88 + (strip1 * 0.42 + strip2) * (0.28 + 0.72 * fresnel);
+    vec3 ambient = baseColor * 0.34 * ao;
+    vec3 direct = baseColor * (0.26 + 0.82 * NdotL) * ao;
+    vec3 specular = vec3(1.0, 0.98, 0.95) * clearcoat * topMask;
+    finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.18, 0.54, densityFactor), 1.0, smoothstep(0.0, 0.24, hBase));
+  } else if (m < 4.5) {
+    // 4. Velvet Matte Clay (plush handmade bevel + polymer micro-pores + zero plastic glare)
+    float ao = mix(mix(0.32, 0.62, densityFactor), 1.0, smoothstep(0.0, 0.70, hBase));
+    float wrapDiff = clamp((dot(N, L) + 0.45) / 1.45, 0.0, 1.0);
+    float velvet = pow(1.0 - NdotV, 2.2) * 0.14;
+    float softSpec = pow(NdotH, 12.0) * 0.08 * NdotL;
+    vec3 matteCol = mix(baseColor, baseColor * 0.93 + vec3(0.03), 0.20);
+    vec3 ambient = matteCol * 0.42 * ao;
+    vec3 direct = matteCol * (0.24 + 0.74 * wrapDiff) * ao;
+    vec3 sheen = (matteCol * 0.6 + vec3(0.28)) * (velvet + softSpec) * topMask;
+    finalLinear = (ambient + (direct + sheen) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.28, 0.62, densityFactor), 1.0, smoothstep(0.0, 0.26, hBase));
+  } else if (m < 5.5) {
+    // 5. Kinetic Sand (sharp 45-deg cut + dense sparkling silica sand granules)
+    float ao = mix(mix(0.28, 0.60, densityFactor), 1.0, smoothstep(0.0, 0.50, hBase));
+    float grain = hash21(floor(uv * 320.0));
+    vec3 sandCol = baseColor * (1.0 + (grain - 0.5) * 0.26 * reliefFade);
+    float wrapDiff = clamp((dot(N, L) + 0.30) / 1.30, 0.0, 1.0);
+    float silica = smoothstep(0.915, 0.995, hash21(floor(uv * 340.0) + floor(V.xz * 4.0) * 0.02)) * (0.35 + 0.65 * NdotL) * reliefFade;
+    vec3 ambient = sandCol * 0.38 * ao;
+    vec3 direct = sandCol * (0.26 + 0.78 * wrapDiff) * ao;
+    vec3 specular = vec3(1.0, 0.95, 0.86) * (silica * 0.58 + pow(NdotH, 24.0) * 0.12 * NdotL) * topMask;
+    finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.26, 0.60, densityFactor), 1.0, smoothstep(0.0, 0.22, hBase));
+  } else {
+    // 6. Anodized Candy Metal (CNC chamfer + colored F0 metallic specular + brushed streaks)
+    float ao = mix(mix(0.20, 0.56, densityFactor), 1.0, smoothstep(0.0, 0.58, hBase));
+    vec3 F0 = mix(vec3(0.18), pow(max(baseColor, vec3(0.001)), vec3(0.76)) * 1.24, 0.88);
+    vec3 R = reflect(-V, N);
+    float envStrip = smoothstep(0.45, 0.88, dot(R, normalize(vec3(-0.45, 0.80, -0.38))));
+    float envFill = 0.28 + 0.42 * max(R.y, 0.0);
+    vec3 metalSpec = F0 * (pow(NdotH, 76.0) * 1.28 + pow(NdotH, 16.0) * 0.40 + (envStrip * 0.82 + envFill) * (0.45 + 0.55 * fresnel));
+    vec3 ambient = baseColor * 0.26 * ao;
+    vec3 direct = baseColor * 0.22 * (0.3 + 0.7 * NdotL) * ao;
+    finalLinear = (ambient + (direct + metalSpec * topMask) * knifeShadow) * studioGrad;
+    finalLinear *= mix(mix(0.20, 0.55, densityFactor), 1.0, smoothstep(0.0, 0.22, hBase));
+  }
 
-  gl_FragColor = vec4(finalLinear, 1.0);
+  // Fresh cut-seam highlight pulse as the blade divides each tile
+  finalLinear += mix(baseColor, vec3(1.0, 0.97, 0.92), 0.55) * cutFlash * 0.24 * knifeShadow;
+
+  gl_FragColor = vec4(max(finalLinear, vec3(0.0)), 1.0);
 }
 `;
 
@@ -260,13 +414,14 @@ uniform sampler2D uTexBefore;
 uniform sampler2D uTexAfter;
 uniform vec2 uGridBefore;
 uniform vec2 uGridAfter;
-uniform float uAxis; // 0 = vertical (splits cols), 1 = horizontal (splits rows)
+uniform float uAxis;
 uniform float uTime;
 uniform float uFirstCutTime;
 uniform float uCutInterval;
 uniform float uSplitDuration;
 uniform float uPassActive;
-uniform float uSideType; // 0 = front (+Z, along X cols), 1 = right (+X, along Z rows), 2 = back (-Z), 3 = left (-X)
+uniform float uMaterialIndex;
+uniform float uSideType; // 0 = front (+Z), 1 = right (+X), 2 = back (-Z), 3 = left (-X)
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
@@ -278,6 +433,12 @@ vec3 srgbToLinear(vec3 c) {
   return pow(max(c, vec3(0.0)), vec3(2.2));
 }
 
+float hash21(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
 float groove1D(float coord, float count, float px) {
   float cell = 1.0 / count;
   float gapW = min(cell * 0.095, 0.0055 * pow(cell, 0.28));
@@ -287,9 +448,6 @@ float groove1D(float coord, float count, float px) {
 }
 
 void main() {
-  // Determine which image edge this side wall corresponds to:
-  // Side 0 (+Z bottom edge): u runs left->right (imgUv.x = vUv.x), imgUv.y = 0.998
-  // Side 1 (+X right edge): u runs top->bottom along Z -> map worldPos.z to imgUv.y
   vec2 imgUv;
   float alongCoord;
   float countBefore;
@@ -297,28 +455,24 @@ void main() {
   bool cutHitsThisSide;
 
   if (uSideType < 0.5) {
-    // Front (+Z) wall
     alongCoord = clamp((vWorldPos.x + 2.0) / 4.0, 0.001, 0.999);
     imgUv = vec2(alongCoord, 0.998);
     countBefore = uGridBefore.x;
     countAfter = uGridAfter.x;
     cutHitsThisSide = (uAxis < 0.5);
   } else if (uSideType < 1.5) {
-    // Right (+X) wall
     alongCoord = clamp((vWorldPos.z + 2.0) / 4.0, 0.001, 0.999);
     imgUv = vec2(0.998, alongCoord);
     countBefore = uGridBefore.y;
     countAfter = uGridAfter.y;
     cutHitsThisSide = (uAxis >= 0.5);
   } else if (uSideType < 2.5) {
-    // Back (-Z) wall
     alongCoord = clamp((vWorldPos.x + 2.0) / 4.0, 0.001, 0.999);
     imgUv = vec2(alongCoord, 0.002);
     countBefore = uGridBefore.x;
     countAfter = uGridAfter.x;
     cutHitsThisSide = (uAxis < 0.5);
   } else {
-    // Left (-X) wall
     alongCoord = clamp((vWorldPos.z + 2.0) / 4.0, 0.001, 0.999);
     imgUv = vec2(0.002, alongCoord);
     countBefore = uGridBefore.y;
@@ -334,7 +488,6 @@ void main() {
       float raw = clamp((uTime - tCut) / max(0.001, uSplitDuration), 0.0, 1.0);
       splitT = 1.0 - pow(1.0 - raw, 3.0);
     } else {
-      // Opposite axis cut still changes color of outer edge strip once last/first slice arrives
       float edgeIdx = (uSideType < 0.5 || (uSideType > 0.5 && uSideType < 1.5))
         ? ((uAxis < 0.5 ? uGridBefore.x : uGridBefore.y) - 1.0)
         : 0.0;
@@ -348,21 +501,44 @@ void main() {
   vec3 colAfter = srgbToLinear(texture2D(uTexAfter, imgUv).rgb);
   vec3 baseColor = mix(colBefore, colAfter, smoothstep(0.0, 1.0, splitT));
 
+  float m = uMaterialIndex;
+  // Material-consistent sidewall tint & texture
+  if (m > 0.5 && m < 1.5) {
+    // Jelly: luminous translucent sidewall
+    baseColor = mix(baseColor, pow(max(baseColor, vec3(0.001)), vec3(0.78)) * 1.25, 0.45);
+  } else if (m > 1.5 && m < 2.5) {
+    // Sugar frost: crystalline bright wall
+    baseColor = mix(baseColor, vec3(0.95, 0.96, 0.98), 0.18);
+  } else if (m > 4.5 && m < 5.5) {
+    // Kinetic sand: granular sliced side face
+    float g = hash21(floor(vec2(alongCoord * 280.0, vUv.y * 28.0)));
+    baseColor *= (0.85 + 0.30 * g);
+  }
+
   float px = max(fwidth(alongCoord), 1e-4);
   float g0 = groove1D(alongCoord, countBefore, px);
   float g1 = groove1D(alongCoord, countAfter, px);
   float groove = cutHitsThisSide ? mix(g0, g1, splitT) : g0;
 
-  // Vertical gradient along slab wall (darker near tabletop contact, lighter near top rim)
-  float heightGrad = mix(0.46, 0.82, smoothstep(0.0, 1.0, vUv.y));
+  float heightGrad = mix(0.48, 0.85, smoothstep(0.0, 1.0, vUv.y));
   float topRimBevel = smoothstep(1.0, 0.82, vUv.y);
-  float NdotL = max(dot(normalize(vWorldNormal), normalize(uLightDir)), 0.0);
-  float sideLight = (0.34 + 0.52 * NdotL) * heightGrad * (0.85 + 0.15 * topRimBevel);
+  vec3 N = normalize(vWorldNormal);
+  vec3 L = normalize(uLightDir);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  float NdotL = max(dot(N, L), 0.0);
+  float sideLight = (0.36 + 0.52 * NdotL) * heightGrad * (0.85 + 0.15 * topRimBevel);
+
+  // Subtle metallic/ceramic rim highlight on sidewalls
+  float specBoost = (m > 5.5) ? 0.32 : (m > 2.5 && m < 3.5) || (m > 0.5 && m < 1.5) ? 0.18 : 0.0;
+  float sideSpec = pow(max(dot(N, normalize(L + V)), 0.0), 36.0) * specBoost;
 
   float knifeShadow = computeKnifeShadow(vWorldPos);
-  vec3 color = baseColor * sideLight * mix(0.24, 1.0, groove) * (0.45 + 0.55 * knifeShadow);
+  float grooveFloor = (m > 0.5 && m < 1.5) ? 0.52 : 0.24;
+  vec3 color = (baseColor * sideLight + mix(vec3(1.0), baseColor, m > 5.5 ? 0.8 : 0.0) * sideSpec)
+             * mix(grooveFloor, 1.0, groove)
+             * (0.45 + 0.55 * knifeShadow);
 
-  gl_FragColor = vec4(color, 1.0);
+  gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
 }
 `;
 
@@ -382,7 +558,7 @@ export interface SlabUniforms {
   uKnifePos: THREE.IUniform<THREE.Vector3>;
   uKnifeRotY: THREE.IUniform<number>;
   uKnifeVisible: THREE.IUniform<number>;
-  uMaterialParams: THREE.IUniform<THREE.Vector4>;
+  uMaterialIndex: THREE.IUniform<number>;
 }
 
 export function createSharedSlabUniforms(
@@ -405,7 +581,7 @@ export function createSharedSlabUniforms(
     uKnifePos: { value: new THREE.Vector3(0, 1, 0) },
     uKnifeRotY: { value: 0 },
     uKnifeVisible: { value: 1 },
-    uMaterialParams: { value: getMaterialStyleParams(style) },
+    uMaterialIndex: { value: getMaterialStyleIndex(style) },
   };
 }
 
