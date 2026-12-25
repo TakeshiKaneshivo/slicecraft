@@ -129,7 +129,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
       style={{
-        background: 'rgba(241, 245, 255, 0.56)',
+        background: 'rgba(239, 244, 252, 0.62)',
         backdropFilter: 'blur(16px) saturate(175%)',
         WebkitBackdropFilter: 'blur(16px) saturate(175%)',
       }}
@@ -138,15 +138,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         onPointerMove={handleGlassPointerMove}
         className="liquid-glass w-full max-w-[404px] rounded-[28px] overflow-hidden text-slate-900"
       >
-        <div className="relative z-10 flex items-center justify-between border-b border-slate-900/8 px-5 py-3.5">
+        <div className="relative z-10 flex items-center justify-between border-b border-slate-300/50 px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">1:1 底图裁切</h2>
+            <h2 className="text-sm font-bold text-slate-900">1:1 底图裁切</h2>
             <p className="text-xs text-slate-500">拖拽移动画面，滚轮或滑块调整缩放范围</p>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-full p-1.5 text-slate-500 hover:bg-white/75 hover:text-slate-900 transition"
+            className="liquid-key rounded-full p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />
@@ -155,7 +155,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
         <div className="relative z-10 flex flex-col items-center gap-4 p-3 sm:p-5">
           <div
-            className="relative overflow-hidden rounded-2xl border-2 border-white/95 bg-slate-900/5 select-none touch-none cursor-grab active:cursor-grabbing shadow-lg shadow-indigo-950/10 max-w-full"
+            className="relative overflow-hidden rounded-2xl border-2 border-white/95 bg-slate-900/5 select-none touch-none cursor-grab active:cursor-grabbing shadow-lg shadow-blue-950/10 max-w-full"
             style={{ width: VIEW_SIZE, height: VIEW_SIZE }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
@@ -201,14 +201,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           </div>
         </div>
 
-        <div className="relative z-10 flex items-center justify-between border-t border-slate-900/8 bg-white/35 px-5 py-3.5">
+        <div className="relative z-10 liquid-footer flex items-center justify-between px-5 py-3.5">
           <button
             type="button"
             onClick={() => {
               setZoom(1);
               setOffset({ x: 0, y: 0 });
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-white/75 hover:text-slate-900 transition"
+            className="liquid-key inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             居中重置
@@ -218,14 +218,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             <button
               type="button"
               onClick={onCancel}
-              className="liquid-btn rounded-xl px-3.5 py-1.5 text-xs font-medium text-slate-700 transition"
+              className="liquid-key rounded-xl px-3.5 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
             >
               取消
             </button>
             <button
               type="button"
               onClick={handleConfirm}
-              className="liquid-cta inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold active:scale-95 transition"
+              className="liquid-cta inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold active:scale-95 transition cursor-pointer"
             >
               <Check className="h-3.5 w-3.5" />
               确认应用

@@ -16,6 +16,7 @@ export const FIXED_VIDEO_DURATION = DEFAULT_VIDEO_DURATION;
 export interface MotionPresetMeta {
   id: KnifeMotionStyle;
   label: string;
+  shortLabel: string;
   desc: string;
 }
 
@@ -23,26 +24,31 @@ export const MOTION_PRESETS: readonly MotionPresetMeta[] = [
   {
     id: 'draw-slice',
     label: '推拉片切（默认）',
+    shortLabel: '推拉片切',
     desc: '手腕前探落刃后丝滑后拉，切缝逐段拉链式切开',
   },
   {
     id: 'rock-chop',
     label: '主厨摇切',
+    shortLabel: '主厨摇切',
     desc: '刀尖贴远端为支点，手掌高抬 25° 半月弧滚切',
   },
   {
     id: 'press-cut',
     label: '甜品稳压',
+    shortLabel: '甜品稳压',
     desc: '轻触表层顿挫 70ms 感受阻力，再两段脆压切透',
   },
   {
     id: 'chef-tap',
     label: '厨师连剁',
+    shortLabel: '厨师连剁',
     desc: '右肘圆心自然微弧移位 + 4/4 强拍手腕弹性快剁',
   },
   {
     id: 'score-glide',
     label: '斜刃轻划',
+    shortLabel: '斜刃轻划',
     desc: '刀身侧倾 14° 斜刃入刀，刃尖渐进划切挑腕收尾',
   },
 ];

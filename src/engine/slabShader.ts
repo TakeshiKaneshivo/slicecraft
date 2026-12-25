@@ -70,16 +70,70 @@ export interface MaterialPresetMeta {
   index: number;
   label: string;
   shortLabel: string;
+  desc: string;
+  swatchGradient: string;
+  wide?: boolean;
 }
 
 export const MATERIAL_PRESETS: readonly MaterialPresetMeta[] = [
-  { id: 'chocolate', index: 0, label: '经典黑巧', shortLabel: '黑巧' },
-  { id: 'jelly', index: 1, label: '水晶果冻', shortLabel: '果冻' },
-  { id: 'sugar-frost', index: 2, label: '磨砂冰糖', shortLabel: '冰糖' },
-  { id: 'ceramic', index: 3, label: '窑变釉瓷', shortLabel: '釉瓷' },
-  { id: 'clay', index: 4, label: '软陶黏土', shortLabel: '软陶' },
-  { id: 'kinetic-sand', index: 5, label: '太空动力沙', shortLabel: '动力沙' },
-  { id: 'metallic-candy', index: 6, label: '糖果金属', shortLabel: '糖果金属' },
+  {
+    id: 'chocolate',
+    index: 0,
+    label: '经典黑巧',
+    shortLabel: '黑巧',
+    desc: '丝滑可可微哑光泽，切面立体温润',
+    swatchGradient: 'radial-gradient(circle at 32% 28%, #8b5a3c 0%, #4e2b18 48%, #28130a 100%)',
+  },
+  {
+    id: 'jelly',
+    index: 1,
+    label: '水晶果冻',
+    shortLabel: '果冻',
+    desc: '高透 Q 弹果冻折射，光影水润晶莹',
+    swatchGradient: 'radial-gradient(circle at 30% 25%, #ffffff 0%, #fda4af 26%, #fb7185 62%, #be123c 100%)',
+  },
+  {
+    id: 'sugar-frost',
+    index: 2,
+    label: '磨砂冰糖',
+    shortLabel: '冰糖',
+    desc: '细密晶霜颗粒表层，柔和清透微光',
+    swatchGradient: 'radial-gradient(circle at 35% 30%, #ffffff 0%, #e0f2fe 45%, #bae6fd 78%, #7dd3fc 100%)',
+  },
+  {
+    id: 'ceramic',
+    index: 3,
+    label: '窑变釉瓷',
+    shortLabel: '釉瓷',
+    desc: '高光瓷釉温润反光，切口清脆利落',
+    swatchGradient: 'radial-gradient(circle at 28% 24%, #ffffff 0%, #a5f3fc 28%, #0e7490 70%, #164e63 100%)',
+  },
+  {
+    id: 'clay',
+    index: 4,
+    label: '软陶黏土',
+    shortLabel: '软陶',
+    desc: '柔和漫反射哑光质感，治愈手作感',
+    swatchGradient: 'radial-gradient(circle at 38% 34%, #fed7aa 0%, #f59e0b 52%, #b45309 100%)',
+  },
+  {
+    id: 'kinetic-sand',
+    index: 5,
+    label: '太空动力沙',
+    shortLabel: '动力沙',
+    desc: '细密微粒沙感肌理，解压松软切感',
+    swatchGradient:
+      'radial-gradient(circle at 30% 30%, rgba(255,255,255,0.35) 0%, transparent 45%), repeating-radial-gradient(circle at 50% 50%, #d6b384 0px, #c49b66 1.5px, #b08550 3px)',
+  },
+  {
+    id: 'metallic-candy',
+    index: 6,
+    label: '糖果金属',
+    shortLabel: '糖果金属',
+    desc: '高反光炫彩糖纸光泽，视觉冲击强',
+    swatchGradient: 'conic-gradient(from 45deg at 35% 35%, #f472b6, #818cf8, #38bdf8, #34d399, #fbbf24, #f472b6)',
+    wide: true,
+  },
 ];
 
 export function getMaterialStyleIndex(style: MaterialStyle): number {

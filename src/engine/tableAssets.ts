@@ -7,6 +7,7 @@ export interface TablePresetMeta {
   id: PresetTableStyle;
   label: string;
   shortLabel: string;
+  vibe: string;
   textureUrl: string;
   /** (shininess, specStrength, reliefStrength, exposure) */
   pbrParams: readonly [number, number, number, number];
@@ -21,6 +22,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     id: 'oak-craft',
     label: '暖橡木手工砧板',
     shortLabel: '暖橡木',
+    vibe: '温润木纹 · 百搭自然',
     textureUrl: '/textures/tables/oak-craft.webp',
     pbrParams: [34.0, 0.16, 0.58, 1.0],
     bounceHex: 0xc99c68,
@@ -30,6 +32,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     id: 'walnut-studio',
     label: '胡桃木烘焙台',
     shortLabel: '胡桃木',
+    vibe: '深褐醇厚 · 质感暗调',
     textureUrl: '/textures/tables/walnut-studio.webp',
     pbrParams: [42.0, 0.19, 0.65, 1.06],
     bounceHex: 0x62412c,
@@ -39,6 +42,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     id: 'carrara-marble',
     label: '意式卡拉拉大理石',
     shortLabel: '大理石',
+    vibe: '亮白石纹 · 极简清爽',
     textureUrl: '/textures/tables/carrara-marble.webp',
     pbrParams: [76.0, 0.28, 0.28, 0.96],
     bounceHex: 0xdad6cf,
@@ -47,7 +51,8 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
   {
     id: 'slate-atelier',
     label: '深灰手工岩板',
-    shortLabel: '深灰岩板',
+    shortLabel: '深岩板',
+    vibe: '哑光岩面 · 电影大片',
     textureUrl: '/textures/tables/slate-atelier.webp',
     pbrParams: [26.0, 0.21, 0.88, 1.08],
     bounceHex: 0x43484f,

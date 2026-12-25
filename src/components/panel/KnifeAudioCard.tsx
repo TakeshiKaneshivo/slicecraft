@@ -1,0 +1,247 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Volume2 } from 'lucide-react';
+import { HAND_PRESETS } from '../../engine/handAssets';
+import { SOUND_PRESETS } from '../../engine/soundEngine';
+import { MOTION_PRESETS } from '../../engine/timeline';
+import type { HandStyle, KnifeMotionStyle, SoundStyle } from '../../engine/types';
+
+interface KnifeAudioCardProps {
+  handStyle: HandStyle;
+  motionStyle: KnifeMotionStyle;
+  soundStyle: SoundStyle;
+  isExporting: boolean;
+  onChangeHand: (style: HandStyle) => void;
+  onChangeMotion: (style: KnifeMotionStyle) => void;
+  onChangeSound: (style: SoundStyle) => void;
+  onAuditionSound: (style: SoundStyle) => void;
+}
+
+export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
+  handStyle,
+  motionStyle,
+  soundStyle,
+  isExporting,
+  onChangeHand,
+  onChangeMotion,
+  onChangeSound,
+  onAuditionSound,
+}) => {
+  const [auditioning, setAuditioning] = useState(false);
+  const [soundMenuOpen, setSoundMenuOpen] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const soundMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isExporting) setSoundMenuOpen(false);
+  }, [isExporting]);
+
+  useEffect(() => {
+    if (!soundMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (soundMenuRef.current && !soundMenuRef.current.contains(e.target as Node)) {
+        setSoundMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSoundMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [soundMenuOpen]);
+
+  const activeMotionMeta =
+    MOTION_PRESETS.find((m) => m.id === motionStyle) ?? MOTION_PRESETS[0];
+  const activeSoundMeta =
+    SOUND_PRESETS.find((s) => s.id === soundStyle) ?? SOUND_PRESETS[0];
+
+  const handleAudition = () => {
+    onAuditionSound(soundStyle);
+    setAuditioning(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setAuditioning(false);
+      timerRef.current = null;
+    }, 650);
+  };
+
+  return (
+    <section className="liquid-subcard rounded-2xl px-2.5 py-2 space-y-1.5">
+      <div className="flex items-center gap-1.5">
+        <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80">
+          03
+        </span>
+        <h2 className="text-xs font-bold text-slate-900">刀具演出与落刀音效</h2>
+      </div>
+
+      {/* 3-Way Hand & Real Knife Selector */}
+      <div className="space-y-1">
+        <span className="text-xs font-medium text-slate-600 block">出镜手型与刀具</span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {HAND_PRESETS.map((opt) => {
+            const active = handStyle === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isExporting}
+                onClick={() => onChangeHand(opt.id)}
+                title={opt.label}
+                className={`${
+                  active ? 'liquid-key-active' : 'liquid-key'
+                } rounded-xl px-1.5 py-1 text-center disabled:opacity-40 cursor-pointer`}
+              >
+                <div
+                  className={`text-xs font-bold truncate ${
+                    active ? 'text-blue-800' : 'text-slate-900'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </div>
+                <div className="text-xs text-slate-500 truncate">{opt.vibe}</div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 5 Knife Motion Style Chips + Full Non-Truncated Description */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-slate-600">切刀动作风格</span>
+          <span className="text-slate-500">手腕与落刃轨迹</span>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {MOTION_PRESETS.map((opt) => {
+            const active = motionStyle === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isExporting}
+                onClick={() => onChangeMotion(opt.id)}
+                className={`${
+                  active
+                    ? 'liquid-chip-active font-bold'
+                    : 'liquid-key font-semibold text-slate-700'
+                } rounded-xl px-2.5 py-0.5 text-xs disabled:opacity-40 cursor-pointer`}
+              >
+                {opt.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="liquid-info-box rounded-xl px-2.5 py-1 text-xs leading-snug text-slate-700">
+          {activeMotionMeta.desc}
+        </p>
+      </div>
+
+      {/* Custom L2/E3 Crystal Glass Sound Picker + Dedicated Audition Button */}
+      <div className="space-y-1">
+        <span className="text-xs font-medium text-slate-600 block">
+          落刀 ASMR 音效（同步混入 MP4）
+        </span>
+
+        <div ref={soundMenuRef} className="relative flex items-center gap-1.5">
+          <div className="flex-1 min-w-0">
+            <button
+              type="button"
+              disabled={isExporting}
+              aria-haspopup="listbox"
+              aria-expanded={soundMenuOpen}
+              onClick={() => setSoundMenuOpen((v) => !v)}
+              className={`${
+                soundMenuOpen ? 'liquid-key-active' : 'liquid-key'
+              } w-full flex items-center justify-between gap-2 rounded-xl py-1.5 px-2.5 text-left text-xs disabled:opacity-40 cursor-pointer`}
+            >
+              <span className="truncate font-semibold text-slate-900">
+                {activeSoundMeta.label}
+                <span className="font-normal text-slate-500"> · {activeSoundMeta.tag}</span>
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 ${
+                  soundMenuOpen ? 'rotate-180 text-blue-600' : ''
+                }`}
+              />
+            </button>
+          </div>
+
+          {soundMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="落刀 ASMR 音效列表"
+              className="liquid-glass absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-2xl p-1.5 shadow-xl max-h-[280px] overflow-y-auto liquid-scroll"
+            >
+              <div className="relative z-10 flex flex-col gap-1">
+                {SOUND_PRESETS.map((opt) => {
+                  const active = opt.id === soundStyle;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        onChangeSound(opt.id);
+                        setSoundMenuOpen(false);
+                      }}
+                      className={`w-full rounded-xl px-2.5 py-1.5 text-left transition cursor-pointer ${
+                        active
+                          ? 'liquid-key-active'
+                          : 'hover:bg-white/90 border border-transparent'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`text-xs font-bold truncate ${
+                              active ? 'text-blue-800' : 'text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </span>
+                          <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/70">
+                            {opt.tag}
+                          </span>
+                        </div>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
+                      </div>
+                      <p className="text-xs text-slate-500 leading-snug mt-0.5">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={isExporting || soundStyle === 'mute'}
+            onClick={handleAudition}
+            className={`${
+              auditioning ? 'liquid-key-active text-blue-800' : 'liquid-key text-blue-700'
+            } inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold disabled:opacity-40 cursor-pointer`}
+            style={!auditioning ? { borderColor: 'rgba(59, 130, 246, 0.52)' } : undefined}
+            title="试听当前选中音效"
+          >
+            <Volume2 className={`h-3.5 w-3.5 ${auditioning ? 'animate-pulse' : ''}`} />
+            <span>{auditioning ? '播放中' : '试听'}</span>
+          </button>
+        </div>
+
+        <p className="text-xs leading-snug text-slate-500">{activeSoundMeta.desc}</p>
+      </div>
+    </section>
+  );
+};

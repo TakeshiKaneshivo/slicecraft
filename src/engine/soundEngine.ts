@@ -4,17 +4,18 @@ import type { CutPass, SoundStyle, TimelineSchedule } from './types';
 export interface SoundPresetMeta {
   id: SoundStyle;
   label: string;
+  tag: string;
   desc: string;
 }
 
 export const SOUND_PRESETS: readonly SoundPresetMeta[] = [
-  { id: 'bamboo', label: '竹韵空灵（默认）', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
-  { id: 'crystal', label: '晶脆糖果', desc: '焦糖脆壳双响 + 玻璃马林巴 Maj9' },
-  { id: 'mahjong', label: '麻将脆轴', desc: '客制化麻将音雨滴轴 + 玉石脆点' },
-  { id: 'crispy-asmr', label: '极脆黑巧 ASMR', desc: '多颗粒脆裂 + 近场真实橡木砧板' },
-  { id: 'bubble', label: '气泡脆珠', desc: 'Q弹气泡脆破 + 亮丽 Lydian 拨弦' },
-  { id: 'musical', label: '原版木琴', desc: '经典干声 C 大调木琴' },
-  { id: 'mute', label: '静音', desc: '无音效预览与导出' },
+  { id: 'bamboo', label: '竹韵空灵', tag: '默认 · 治愈', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
+  { id: 'crystal', label: '晶脆糖果', tag: '清甜 · 乐感', desc: '焦糖脆壳双响 + 玻璃马林巴 Maj9' },
+  { id: 'mahjong', label: '麻将脆轴', tag: '机械 · 解压', desc: '客制化麻将音雨滴轴 + 玉石脆点' },
+  { id: 'crispy-asmr', label: '极脆黑巧 ASMR', tag: '写实 · 强触发', desc: '多颗粒脆裂 + 近场真实橡木砧板' },
+  { id: 'bubble', label: '气泡脆珠', tag: 'Q弹 · 明快', desc: 'Q弹气泡脆破 + 亮丽 Lydian 拨弦' },
+  { id: 'musical', label: '原版木琴', tag: '经典 · 干声', desc: '经典干声 C 大调木琴' },
+  { id: 'mute', label: '静音导出', tag: '无音轨', desc: '无音效预览与导出，方便后期自配 BGM' },
 ];
 
 export interface SoundEvent {

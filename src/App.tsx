@@ -546,7 +546,7 @@ export default function App() {
       }}
       onDrop={handleDrop}
     >
-      {/* Subtle fixed optical prism caustics behind glass panels */}
+      {/* Purified L2 ice-sky ambient caustics behind glass panels */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden z-0" aria-hidden="true">
         <div
           className="prism-caustic-orb"
@@ -554,8 +554,8 @@ export default function App() {
             width: 380,
             height: 380,
             left: '-60px',
-            top: '4%',
-            background: 'rgba(125, 211, 252, 0.42)',
+            top: '-30px',
+            background: 'rgba(147, 197, 253, 0.34)',
           }}
         />
         <div
@@ -565,7 +565,7 @@ export default function App() {
             height: 340,
             left: '16%',
             bottom: '-80px',
-            background: 'rgba(196, 181, 253, 0.34)',
+            background: 'rgba(199, 210, 254, 0.30)',
           }}
         />
         <div
@@ -575,7 +575,7 @@ export default function App() {
             height: 380,
             right: '-60px',
             top: '-40px',
-            background: 'rgba(167, 243, 208, 0.34)',
+            background: 'rgba(186, 230, 253, 0.32)',
           }}
         />
         <div
@@ -585,7 +585,7 @@ export default function App() {
             height: 520,
             left: '-170px',
             bottom: '-150px',
-            opacity: 0.48,
+            opacity: 0.42,
           }}
         />
       </div>
@@ -594,7 +594,7 @@ export default function App() {
       <header className="relative z-10 lg:hidden px-4 pt-3.5 pb-0.5">
         <div className="liquid-glass mx-auto max-w-xl rounded-full px-4 py-2 flex items-center justify-between gap-2.5">
           <div className="relative z-10 flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-indigo-500 to-violet-500 text-white shadow-md shadow-indigo-500/25">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-md shadow-blue-600/30">
               <Scissors className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -605,13 +605,13 @@ export default function App() {
           </div>
 
           <span
-            className={`relative z-10 shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+            className={`relative z-10 shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-xs font-semibold ${
               webCodecsReady
-                ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700'
-                : 'border-amber-500/25 bg-amber-500/12 text-amber-700'
+                ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
+                : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
             }`}
           >
-            {webCodecsReady ? 'H.264 就绪' : '兼容模式'}
+            {webCodecsReady ? 'H.264' : '兼容'}
           </span>
         </div>
       </header>
@@ -653,12 +653,12 @@ export default function App() {
         <section className="order-1 lg:order-2 flex w-full flex-1 min-w-0 lg:h-full min-h-0 flex-col items-center justify-center gap-2">
           {/* Maximized Crystal Glass Bezel around the 3D WebGL Canvas */}
           <div
-            className={`liquid-stage-frame relative inline-flex items-center justify-center rounded-[20px] p-1.5 transition-all duration-300 ${
-              isDragOver ? 'ring-2 ring-indigo-400/70 shadow-indigo-500/20' : ''
+            className={`liquid-stage-frame relative inline-flex items-center justify-center rounded-[22px] p-1.5 transition-all duration-300 ${
+              isDragOver ? 'ring-2 ring-blue-500/70 shadow-blue-500/20' : ''
             } ${
               animConfig.aspectRatio === '9:16'
                 ? 'h-[min(78dvh,720px)] sm:h-[min(80dvh,780px)] lg:h-[calc(100dvh-76px)] max-w-full'
-                : 'w-full max-w-[min(94vw,76dvh)] lg:h-[min(calc(100dvh-76px),calc(100vw-356px),1260px)] lg:w-auto lg:max-w-full'
+                : 'w-full max-w-[min(94vw,76dvh)] lg:h-[min(calc(100dvh-76px),calc(100vw-412px),1260px)] lg:w-auto lg:max-w-full'
             }`}
           >
             <div
@@ -678,12 +678,12 @@ export default function App() {
                 <div
                   className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2"
                   style={{
-                    background: 'rgba(255, 255, 255, 0.72)',
+                    background: 'rgba(248, 251, 255, 0.78)',
                     backdropFilter: 'blur(16px) saturate(180%)',
                     WebkitBackdropFilter: 'blur(16px) saturate(180%)',
                   }}
                 >
-                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-indigo-500 text-white shadow-lg shadow-indigo-500/30">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-lg shadow-blue-600/30">
                     <Upload className="h-6 w-6" />
                   </div>
                   <p className="text-sm font-semibold text-slate-900">松开替换底图</p>
