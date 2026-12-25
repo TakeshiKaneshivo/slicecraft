@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { KNIFE_SHADOW_GLSL } from './slabShader';
+import { KNIFE_SHADOW_GLSL, type SlabUniforms } from './slabShader';
 import { SLAB_HALF, SLAB_HEIGHT } from './timeline';
 
 const TABLE_VERTEX = /* glsl */ `
@@ -22,6 +22,7 @@ uniform float uTableTexelSize;
 uniform vec4 uTablePbrParams; // (shininess, specStrength, reliefStrength, exposure)
 uniform vec2 uSlabHalfSize;
 uniform float uSlabHeight;
+uniform float uBoardRotY;
 
 varying vec3 vWorldPos;
 
@@ -87,6 +88,11 @@ vec3 proceduralOak(vec2 wp) {
   return wood;
 }
 
+vec2 toSlabLocalXZ(vec2 p, float cb, float sb) {
+  // Inverse of Three.js rotateY(uBoardRotY): world -> slab local XZ
+  return vec2(p.x * cb - p.y * sb, p.x * sb + p.y * cb);
+}
+
 void main() {
   vec2 wp = vWorldPos.xz;
   vec3 L = normalize(uLightDir);
@@ -97,19 +103,16 @@ void main() {
   float specMask = 0.25;
 
   if (uHasTableMap > 0.5) {
-    // Map world [-span/2, +span/2] cleanly to [0, 1] UV (high pixel density for both 1:1 & 9:16)
     vec2 uv = wp / uTableUvSpan + 0.5;
     vec3 rawCenter = texture2D(uTableMap, uv).rgb;
     albedo = srgbToLinear(rawCenter) * uTablePbrParams.w;
 
-    // 4-tap Sobel-style micro-height normal synthesized directly from the photographic tabletop
     float ts = uTableTexelSize * 1.35;
     float hR = luma(texture2D(uTableMap, uv + vec2(ts, 0.0)).rgb);
     float hL = luma(texture2D(uTableMap, uv - vec2(ts, 0.0)).rgb);
     float hD = luma(texture2D(uTableMap, uv + vec2(0.0, ts)).rgb);
     float hU = luma(texture2D(uTableMap, uv - vec2(0.0, ts)).rgb);
 
-    // Subtle high-frequency photographic micro-pore crispness (eliminates any upscaling softness in 9:16)
     float micro = (valueNoise(wp * 54.0) - 0.5) * 0.022;
     albedo *= (1.0 + micro);
 
@@ -118,13 +121,11 @@ void main() {
     float dHz = (hD - hU) * 2.2 * relief;
     N = normalize(vec3(-dHx, 1.0, -dHz));
 
-    // Smoother bright areas catch slightly cleaner satin specular; dark pores stay matte
     specMask = clamp(0.35 + 0.65 * luma(rawCenter), 0.2, 1.0);
   } else {
     albedo = proceduralOak(wp);
   }
 
-  // Studio directional + warm top-left softbox falloff + gentle framing vignette
   float NdotL = max(dot(N, L), 0.0);
   vec3 H = normalize(L + V);
   float NdotH = max(dot(N, H), 0.0);
@@ -133,27 +134,27 @@ void main() {
   float lightFalloff = 1.07 - 0.030 * (wp.x * 0.7 + wp.y * 0.55) - 0.0085 * dot(wp, wp);
   lightFalloff = clamp(lightFalloff, 0.68, 1.14);
 
-  // Subtle physically motivated surface relief diffuse + satin studio sheen
   float diffuseTerm = (0.34 + 0.68 * (0.25 + 0.75 * NdotL)) * lightFalloff;
   float shininess = uTablePbrParams.x;
   float specStrength = uTablePbrParams.y;
   float spec = (pow(NdotH, shininess) * specStrength + pow(NdotH, 10.0) * specStrength * 0.24)
              * specMask * (0.55 + 0.45 * fresnel) * lightFalloff;
 
-  // 3-layer physically grounded slab shadows:
-  // 1. Soft directional cast shadow from raised slab onto y = 0
+  // 3-layer physically grounded slab shadows rotated cleanly in sync with uBoardRotY!
+  float cb = cos(uBoardRotY);
+  float sb = sin(uBoardRotY);
+
   vec2 shadowOffset = (-L.xz / max(0.25, L.y)) * uSlabHeight;
-  float sdShadow = roundedBoxSd(wp - shadowOffset, uSlabHalfSize + vec2(0.02), 0.06);
+  vec2 localShadowP = toSlabLocalXZ(wp - shadowOffset, cb, sb);
+  float sdShadow = roundedBoxSd(localShadowP, uSlabHalfSize + vec2(0.02), 0.06);
   float dropShadow = 1.0 - (1.0 - smoothstep(-0.04, 0.29, sdShadow)) * 0.54;
 
-  // 2. Tight deep contact crevice occlusion right under slab perimeter
-  float sdBase = roundedBoxSd(wp, uSlabHalfSize, 0.05);
+  vec2 localBaseP = toSlabLocalXZ(wp, cb, sb);
+  float sdBase = roundedBoxSd(localBaseP, uSlabHalfSize, 0.05);
   float tightAO = 1.0 - (1.0 - smoothstep(-0.01, 0.085, sdBase)) * 0.46;
-
-  // 3. Wide soft ambient bounce occlusion so the 3D slab feels genuinely heavy on the tabletop
   float wideAO = 1.0 - (1.0 - smoothstep(0.0, 0.42, sdBase)) * 0.14;
 
-  // Dynamic knife shadow cast onto tabletop
+  // Dynamic dual-hand (right bent arm + left stabilizing hand) shadow cast onto tabletop
   float knifeShadow = computeKnifeShadow(vWorldPos);
 
   float totalDirectVis = dropShadow * knifeShadow;
@@ -174,9 +175,18 @@ export interface TableUniforms {
   uKnifePos: THREE.IUniform<THREE.Vector3>;
   uKnifeRotY: THREE.IUniform<number>;
   uKnifeVisible: THREE.IUniform<number>;
+  uWristBend: THREE.IUniform<number>;
+  uForearmLag: THREE.IUniform<number>;
   uHandShadowMap: THREE.IUniform<THREE.Texture>;
   uUseHandShadow: THREE.IUniform<number>;
   uHandBounds: THREE.IUniform<THREE.Vector4>;
+  uLeftHandPos: THREE.IUniform<THREE.Vector3>;
+  uLeftHandRotY: THREE.IUniform<number>;
+  uLeftHandVisible: THREE.IUniform<number>;
+  uLeftHandShadowMap: THREE.IUniform<THREE.Texture>;
+  uUseLeftHandShadow: THREE.IUniform<number>;
+  uLeftHandBounds: THREE.IUniform<THREE.Vector4>;
+  uBoardRotY: THREE.IUniform<number>;
   uTableMap: THREE.IUniform<THREE.Texture>;
   uHasTableMap: THREE.IUniform<number>;
   uTableUvSpan: THREE.IUniform<number>;
@@ -193,23 +203,26 @@ function createPlaceholderTexture(): THREE.DataTexture {
 }
 
 export function createTableMaterial(
-  sharedLightDir: THREE.IUniform<THREE.Vector3>,
-  sharedKnifePos: THREE.IUniform<THREE.Vector3>,
-  sharedKnifeRotY: THREE.IUniform<number>,
-  sharedKnifeVisible: THREE.IUniform<number>,
-  sharedHandShadowMap: THREE.IUniform<THREE.Texture>,
-  sharedUseHandShadow: THREE.IUniform<number>,
-  sharedHandBounds: THREE.IUniform<THREE.Vector4>,
+  sharedSlab: SlabUniforms,
 ): { material: THREE.ShaderMaterial; uniforms: TableUniforms; placeholderTex: THREE.DataTexture } {
   const placeholderTex = createPlaceholderTexture();
   const uniforms: TableUniforms = {
-    uLightDir: sharedLightDir,
-    uKnifePos: sharedKnifePos,
-    uKnifeRotY: sharedKnifeRotY,
-    uKnifeVisible: sharedKnifeVisible,
-    uHandShadowMap: sharedHandShadowMap,
-    uUseHandShadow: sharedUseHandShadow,
-    uHandBounds: sharedHandBounds,
+    uLightDir: sharedSlab.uLightDir,
+    uKnifePos: sharedSlab.uKnifePos,
+    uKnifeRotY: sharedSlab.uKnifeRotY,
+    uKnifeVisible: sharedSlab.uKnifeVisible,
+    uWristBend: sharedSlab.uWristBend,
+    uForearmLag: sharedSlab.uForearmLag,
+    uHandShadowMap: sharedSlab.uHandShadowMap,
+    uUseHandShadow: sharedSlab.uUseHandShadow,
+    uHandBounds: sharedSlab.uHandBounds,
+    uLeftHandPos: sharedSlab.uLeftHandPos,
+    uLeftHandRotY: sharedSlab.uLeftHandRotY,
+    uLeftHandVisible: sharedSlab.uLeftHandVisible,
+    uLeftHandShadowMap: sharedSlab.uLeftHandShadowMap,
+    uUseLeftHandShadow: sharedSlab.uUseLeftHandShadow,
+    uLeftHandBounds: sharedSlab.uLeftHandBounds,
+    uBoardRotY: sharedSlab.uBoardRotY,
     uTableMap: { value: placeholderTex },
     uHasTableMap: { value: 0 },
     uTableUvSpan: { value: 8.6 },

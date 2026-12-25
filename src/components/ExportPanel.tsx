@@ -204,10 +204,16 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               <KnifeAudioCard
                 handStyle={animConfig.handStyle}
                 motionStyle={animConfig.motionStyle}
+                humanizeLevel={animConfig.humanizeLevel}
+                turnMode={animConfig.turnMode}
+                enableLeftHand={animConfig.enableLeftHand}
                 soundStyle={animConfig.soundStyle}
                 isExporting={isExporting}
                 onChangeHand={(handStyle) => onChangeAnimConfig({ handStyle })}
                 onChangeMotion={(motionStyle) => onChangeAnimConfig({ motionStyle })}
+                onChangeHumanize={(humanizeLevel) => onChangeAnimConfig({ humanizeLevel })}
+                onChangeTurnMode={(turnMode) => onChangeAnimConfig({ turnMode })}
+                onChangeLeftHand={(enableLeftHand) => onChangeAnimConfig({ enableLeftHand })}
                 onChangeSound={(soundStyle) => onChangeAnimConfig({ soundStyle })}
                 onAuditionSound={onAuditionSound}
               />

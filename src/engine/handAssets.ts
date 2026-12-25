@@ -8,6 +8,8 @@ export interface HandPresetMeta {
   vibe: string;
   textureUrl: string;
   shadowUrl: string;
+  leftTextureUrl?: string;
+  leftShadowUrl?: string;
 }
 
 export const HAND_PRESETS: readonly HandPresetMeta[] = [
@@ -18,6 +20,8 @@ export const HAND_PRESETS: readonly HandPresetMeta[] = [
     vibe: '自然居家感',
     textureUrl: '/textures/hands/bare-chef.webp',
     shadowUrl: '/textures/hands/hand-shadow.webp',
+    leftTextureUrl: '/textures/hands/bare-left.webp',
+    leftShadowUrl: '/textures/hands/bare-left-shadow.webp',
   },
   {
     id: 'glove-chef',
@@ -26,6 +30,8 @@ export const HAND_PRESETS: readonly HandPresetMeta[] = [
     vibe: '料理大片感',
     textureUrl: '/textures/hands/glove-chef.webp',
     shadowUrl: '/textures/hands/hand-shadow.webp',
+    leftTextureUrl: '/textures/hands/glove-left.webp',
+    leftShadowUrl: '/textures/hands/glove-left-shadow.webp',
   },
   {
     id: 'real-knife',
@@ -37,7 +43,7 @@ export const HAND_PRESETS: readonly HandPresetMeta[] = [
   },
 ];
 
-// Exact calibrated physical world-space dimensions for all 832x1488 aligned assets
+// Exact calibrated physical world-space dimensions for all 832x1488 aligned right-hand assets
 // (0.0072 world units/px; ferrule at z=+1.15, blade tip at z=-2.44, extended cuff to z=+7.56)
 export const HAND_RIG_WIDTH = 5.9904;
 export const HAND_RIG_LENGTH = 10.7136;
@@ -45,12 +51,33 @@ export const HAND_RIG_Z_MIN = -3.1484;
 export const HAND_RIG_Z_MAX = 7.5652;
 export const HAND_RIG_CENTER_Z = (HAND_RIG_Z_MIN + HAND_RIG_Z_MAX) * 0.5;
 
+// Exact calibrated physical world-space dimensions for matching 640x1144 left stabilizing hand assets
+// Scaled 1:1 anatomically with bare-chef right hand (finger & palm thickness match foreground right hand);
+// local origin (0, 0, 0) sits right on the curled cat-claw fingertip contact centroid (u=0.47, v=0.42).
+export const LEFT_HAND_RIG_WIDTH = 5.95;
+export const LEFT_HAND_RIG_LENGTH = 10.64;
+export const LEFT_HAND_X_MIN = -0.47 * LEFT_HAND_RIG_WIDTH;
+export const LEFT_HAND_X_MAX = 0.53 * LEFT_HAND_RIG_WIDTH;
+export const LEFT_HAND_Z_MIN = -0.42 * LEFT_HAND_RIG_LENGTH;
+export const LEFT_HAND_Z_MAX = 0.58 * LEFT_HAND_RIG_LENGTH;
+export const LEFT_HAND_CENTER_X = (LEFT_HAND_X_MIN + LEFT_HAND_X_MAX) * 0.5;
+export const LEFT_HAND_CENTER_Z = (LEFT_HAND_Z_MIN + LEFT_HAND_Z_MAX) * 0.5;
+
 export function createHandShadowBounds(): THREE.Vector4 {
   return new THREE.Vector4(
     -HAND_RIG_WIDTH * 0.5,
     HAND_RIG_WIDTH * 0.5,
     HAND_RIG_Z_MIN,
     HAND_RIG_Z_MAX,
+  );
+}
+
+export function createLeftHandShadowBounds(): THREE.Vector4 {
+  return new THREE.Vector4(
+    LEFT_HAND_X_MIN,
+    LEFT_HAND_X_MAX,
+    LEFT_HAND_Z_MIN,
+    LEFT_HAND_Z_MAX,
   );
 }
 
@@ -111,4 +138,42 @@ export async function createHandAssetTextures(
   shadowTex.needsUpdate = true;
 
   return { colorTex, shadowTex, meta };
+}
+
+export async function createLeftHandAssetTextures(
+  style: HandStyle,
+  maxAnisotropy: number,
+): Promise<{ colorTex: THREE.Texture; shadowTex: THREE.Texture } | null> {
+  const meta = getHandPreset(style);
+  if (!meta.leftTextureUrl || !meta.leftShadowUrl) {
+    return null;
+  }
+
+  const [colorImg, shadowImg] = await Promise.all([
+    loadImage(meta.leftTextureUrl),
+    loadImage(meta.leftShadowUrl),
+  ]);
+
+  const colorTex = new THREE.Texture(colorImg);
+  colorTex.wrapS = THREE.ClampToEdgeWrapping;
+  colorTex.wrapT = THREE.ClampToEdgeWrapping;
+  colorTex.minFilter = THREE.LinearMipmapLinearFilter;
+  colorTex.magFilter = THREE.LinearFilter;
+  colorTex.generateMipmaps = true;
+  colorTex.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
+  colorTex.flipY = false;
+  colorTex.colorSpace = THREE.NoColorSpace;
+  colorTex.needsUpdate = true;
+
+  const shadowTex = new THREE.Texture(shadowImg);
+  shadowTex.wrapS = THREE.ClampToEdgeWrapping;
+  shadowTex.wrapT = THREE.ClampToEdgeWrapping;
+  shadowTex.minFilter = THREE.LinearFilter;
+  shadowTex.magFilter = THREE.LinearFilter;
+  shadowTex.generateMipmaps = false;
+  shadowTex.flipY = false;
+  shadowTex.colorSpace = THREE.NoColorSpace;
+  shadowTex.needsUpdate = true;
+
+  return { colorTex, shadowTex };
 }

@@ -3,26 +3,50 @@ import { Check, ChevronDown, Volume2 } from 'lucide-react';
 import { HAND_PRESETS } from '../../engine/handAssets';
 import { SOUND_PRESETS } from '../../engine/soundEngine';
 import { MOTION_PRESETS } from '../../engine/timeline';
-import type { HandStyle, KnifeMotionStyle, SoundStyle } from '../../engine/types';
+import type {
+  HandStyle,
+  HumanizeLevel,
+  KnifeMotionStyle,
+  SoundStyle,
+  TurnMode,
+} from '../../engine/types';
 
 interface KnifeAudioCardProps {
   handStyle: HandStyle;
   motionStyle: KnifeMotionStyle;
+  humanizeLevel: HumanizeLevel;
+  turnMode: TurnMode;
+  enableLeftHand: boolean;
   soundStyle: SoundStyle;
   isExporting: boolean;
   onChangeHand: (style: HandStyle) => void;
   onChangeMotion: (style: KnifeMotionStyle) => void;
+  onChangeHumanize: (level: HumanizeLevel) => void;
+  onChangeTurnMode: (mode: TurnMode) => void;
+  onChangeLeftHand: (enabled: boolean) => void;
   onChangeSound: (style: SoundStyle) => void;
   onAuditionSound: (style: SoundStyle) => void;
 }
 
+const HUMANIZE_OPTIONS: ReadonlyArray<{ id: HumanizeLevel; label: string }> = [
+  { id: 'vivid', label: '生动' },
+  { id: 'subtle', label: '细腻' },
+  { id: 'off', label: '关闭' },
+];
+
 export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   handStyle,
   motionStyle,
+  humanizeLevel,
+  turnMode,
+  enableLeftHand,
   soundStyle,
   isExporting,
   onChangeHand,
   onChangeMotion,
+  onChangeHumanize,
+  onChangeTurnMode,
+  onChangeLeftHand,
   onChangeSound,
   onAuditionSound,
 }) => {
@@ -145,6 +169,75 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
         <p className="liquid-info-box rounded-xl px-2.5 py-1 text-xs leading-snug text-slate-700">
           {activeMotionMeta.desc}
         </p>
+      </div>
+
+      {/* Human Micro-Behavior, Board-Turn & Left Stabilizing Hand Controls */}
+      <div className="space-y-1.5 pt-0.5 border-t border-slate-200/70">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-600 shrink-0">真人微动作</span>
+          <div className="grid grid-cols-3 gap-1 w-[156px]">
+            {HUMANIZE_OPTIONS.map((opt) => {
+              const active = humanizeLevel === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => onChangeHumanize(opt.id)}
+                  className={`${
+                    active ? 'liquid-chip-active font-bold' : 'liquid-key font-medium text-slate-700'
+                  } rounded-lg py-0.5 text-xs text-center disabled:opacity-40 cursor-pointer`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => onChangeTurnMode(turnMode === 'board-turn' ? 'wrist-turn' : 'board-turn')}
+            title="切换竖转横时的换向方式：顺手旋转方块 90° 或传统右手转腕 90°"
+            className={`${
+              turnMode === 'board-turn' ? 'liquid-key-active' : 'liquid-key'
+            } rounded-xl px-2 py-1 text-left disabled:opacity-40 cursor-pointer`}
+          >
+            <div className="text-xs text-slate-500 leading-tight">换向方式</div>
+            <div
+              className={`text-xs font-bold truncate ${
+                turnMode === 'board-turn' ? 'text-blue-800' : 'text-slate-800'
+              }`}
+            >
+              {turnMode === 'board-turn' ? '顺手转板 90°' : '传统转腕切'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting || handStyle === 'real-knife'}
+            onClick={() => onChangeLeftHand(!enableLeftHand)}
+            title="大块切割与转板时左手猫爪协同扶稳并自动退指避让"
+            className={`${
+              enableLeftHand && handStyle !== 'real-knife' ? 'liquid-key-active' : 'liquid-key'
+            } rounded-xl px-2 py-1 text-left disabled:opacity-40 cursor-pointer`}
+          >
+            <div className="text-xs text-slate-500 leading-tight">左手猫爪扶稳</div>
+            <div
+              className={`text-xs font-bold truncate ${
+                enableLeftHand && handStyle !== 'real-knife' ? 'text-blue-800' : 'text-slate-700'
+              }`}
+            >
+              {handStyle === 'real-knife'
+                ? '纯刀模式关闭'
+                : enableLeftHand
+                  ? '已开启协同'
+                  : '单手模式'}
+            </div>
+          </button>
+        </div>
       </div>
 
       {/* Custom L2/E3 Crystal Glass Sound Picker + Dedicated Audition Button */}

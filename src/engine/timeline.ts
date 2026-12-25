@@ -2,9 +2,13 @@ import {
   DEFAULT_VIDEO_DURATION,
   type CutPass,
   type GridResolution,
+  type HumanizeLevel,
+  type InterludeType,
   type KnifeMotionStyle,
+  type MaterialStyle,
   type TimelineSchedule,
   type TimelineState,
+  type TurnMode,
   type VideoDuration,
 } from './types';
 
@@ -53,6 +57,14 @@ export const MOTION_PRESETS: readonly MotionPresetMeta[] = [
   },
 ];
 
+export interface EvaluateTimelineOptions {
+  motionStyle?: KnifeMotionStyle;
+  materialStyle?: MaterialStyle;
+  humanizeLevel?: HumanizeLevel;
+  turnMode?: TurnMode;
+  enableLeftHand?: boolean;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -81,6 +93,13 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - c, 3);
 }
 
+function wrapAngle(a: number): number {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
 function cutHash(passIdx: number, cutIdx: number, salt: number): number {
   const x = Math.sin(passIdx * 127.1 + cutIdx * 311.7 + salt * 74.7) * 43758.5453123;
   return (x - Math.floor(x)) * 2 - 1;
@@ -105,6 +124,33 @@ function flourishOvershoot(u: number): number {
   return raw(p) - p * endErr;
 }
 
+function getMaterialStickiness(material: MaterialStyle): number {
+  switch (material) {
+    case 'jelly':
+      return 1.0;
+    case 'clay':
+      return 0.78;
+    case 'chocolate':
+      return 0.46;
+    case 'kinetic-sand':
+      return 0.16;
+    case 'sugar-frost':
+      return 0.08;
+    case 'ceramic':
+      return 0.05;
+    case 'metallic-candy':
+      return 0.04;
+    default:
+      return 0.35;
+  }
+}
+
+function getHumanizeGain(level: HumanizeLevel): number {
+  if (level === 'off') return 0;
+  if (level === 'subtle') return 0.55;
+  return 1.0;
+}
+
 interface RoundProfile {
   passDuration: number;
   rotateGap: number;
@@ -112,9 +158,6 @@ interface RoundProfile {
   isSweepMode: boolean;
 }
 
-// Option A: Front-fast, back-slow pure concave weights calibrated for 30s–60s (default 45s).
-// Increasing passDuration ratios guarantee strictly decreasing acceleration multipliers from R1 to R8,
-// giving brisk opening momentum and luxurious visual & tactile breathing room at 64/128/256 precision.
 const CONCAVE_ROUND_PROFILES: RoundProfile[] = [
   { passDuration: 0.88, rotateGap: 0.60, splitDuration: 0.17, isSweepMode: false }, // R1 (1 cut)
   { passDuration: 0.92, rotateGap: 0.54, splitDuration: 0.15, isSweepMode: false }, // R2 (2 cuts)
@@ -129,13 +172,8 @@ const CONCAVE_ROUND_PROFILES: RoundProfile[] = [
 const SOFT_CAP_KNEE_HZ = 24.0;
 const MAX_PEAK_RHYTHM_HZ = 37.7;
 const SOFT_CAP_SHAPE_P = 2.8;
-const VH_PASS_TILT = 0.035; // H pass ~7% brisker than V pass -> all 12/14/16 passes strictly accelerate
+const VH_PASS_TILT = 0.035;
 
-/**
- * C1-smooth concave soft-saturation ceiling:
- * Identity up to knee (24 Hz), then smoothly bends with strictly positive slope and
- * strictly decreasing acceleration toward the 37.7 Hz asymptote.
- */
 export function softCapRhythmHz(
   rawHz: number,
   knee = SOFT_CAP_KNEE_HZ,
@@ -148,11 +186,6 @@ export function softCapRhythmHz(
   return knee + span * (1 - Math.pow(1 + x / (shapeP * span), -shapeP));
 }
 
-/**
- * Maps a strike index within a pass to normalized progress tau in [0, 1].
- * When accel > 0, early strikes are slightly wider and late strikes slightly tighter
- * (~11.6% seamless intra-pass accelerando) while keeping exact blade/pan spatial lock.
- */
 export function mapRhythmStrikeProgress(index: number, count: number, accel: number): number {
   if (count <= 1) return 0;
   const s = clamp(index / (count - 1), 0, 1);
@@ -160,7 +193,6 @@ export function mapRhythmStrikeProgress(index: number, count: number, accel: num
   return clamp(s + accel * s * (1 - s), 0, 1);
 }
 
-/** Analytical inverse of mapRhythmStrikeProgress for phase-locked knife & camera sync. */
 export function unmapRhythmStrikeProgress(tau: number, accel: number): number {
   const c = clamp(tau, 0, 1);
   if (accel <= 1e-6) return c;
@@ -168,6 +200,15 @@ export function unmapRhythmStrikeProgress(tau: number, accel: number): number {
   const disc = Math.max(0, b * b - 4 * accel * c);
   return clamp((b - Math.sqrt(disc)) / (2 * accel), 0, 1);
 }
+
+const INTERLUDE_CYCLE: readonly InterludeType[] = [
+  'inspect',
+  'flick',
+  'regrip',
+  'flick',
+  'inspect',
+  'sweep',
+];
 
 export function buildTimelineSchedule(
   maxGrid: GridResolution,
@@ -177,8 +218,6 @@ export function buildTimelineSchedule(
   const outroHoldSec = clamp(durationSec * 0.065, 2.0, 3.8);
   const cuttingWindowSec = Math.max(1.0, durationSec - outroHoldSec);
 
-  // Nonlinear duration elasticity anchored at 45s default (-1 at 30s, 0 at 45s, +1 at 60s):
-  // Absorbs extra time gracefully into early/mid breathing room & gaps on 60s while keeping 30s crisp.
   const durNorm = (durationSec - DEFAULT_VIDEO_DURATION) / 15;
   const roundWeights: Array<{ pass: number; gap: number; profile: RoundProfile }> = [];
   let rawCuttingTotal = 0;
@@ -215,7 +254,25 @@ export function buildTimelineSchedule(
       const rowsAfter = axis === 'horizontal' ? rows * 2 : rows;
       const numCuts = axis === 'vertical' ? colsBefore : rowsBefore;
 
-      // V pass takes +3.5%, H pass takes -3.5% (~7% brisker) -> zero same-tempo staircase plateau
+      // Natural alternating bidirectional sweep on multi-cut rounds (breaks robotic typewriter reset!)
+      const sweepDir: 1 | -1 =
+        numCuts <= 1
+          ? 1
+          : dirIdx === 0
+            ? r % 2 === 1
+              ? 1
+              : -1
+            : r % 2 === 1
+              ? -1
+              : 1;
+
+      const passIdx = passes.length;
+      const interludeType: InterludeType = profile.isSweepMode
+        ? passIdx % 3 === 0
+          ? 'flick'
+          : 'sweep'
+        : INTERLUDE_CYCLE[passIdx % INTERLUDE_CYCLE.length];
+
       const passDur = basePassDur * (dirIdx === 0 ? 1 + VH_PASS_TILT : 1 - VH_PASS_TILT);
       const startTime = cursor;
       const endTime = cursor + passDur;
@@ -253,7 +310,6 @@ export function buildTimelineSchedule(
       if (numCuts > 8 && rawHz > SOFT_CAP_KNEE_HZ) {
         const targetHz = softCapRhythmHz(rawHz);
         rhythmCuts = Math.min(numCuts, Math.max(2, Math.floor(sweepSpan * targetHz + 1e-6) + 1));
-        // Monotonicity quantization guard: ensure every pass strictly accelerates over the previous
         while (
           rhythmCuts < numCuts &&
           (rhythmCuts - 1) / sweepSpan <= prevPassHz * 1.006 &&
@@ -267,7 +323,6 @@ export function buildTimelineSchedule(
       const effectiveHz = numCuts === 1 ? rawHz : (rhythmCuts - 1) / sweepSpan;
       prevPassHz = effectiveHz;
 
-      // Subtle intra-pass accelerando on high-density sweeps, strictly bounded so peak instant Hz <= 37.7 Hz
       let rhythmAccel = 0;
       if (profile.isSweepMode && rhythmCuts >= 16) {
         const maxSafeAccel = Math.max(0, 1 - effectiveHz / MAX_PEAK_RHYTHM_HZ);
@@ -280,7 +335,7 @@ export function buildTimelineSchedule(
       const splitDur = Math.min(baseSplitDur, Math.max(0.015, availableAfterLastCut - 0.02));
 
       passes.push({
-        index: passes.length,
+        index: passIdx,
         round: r + 1,
         axis,
         colsBefore,
@@ -288,6 +343,8 @@ export function buildTimelineSchedule(
         colsAfter,
         rowsAfter,
         numCuts,
+        sweepDir,
+        interludeType,
         startTime,
         firstCutTime,
         cutInterval,
@@ -321,15 +378,12 @@ export function buildTimelineSchedule(
   };
 }
 
-function cutIndexToWorldCoord(cutIdx: number, numCuts: number): number {
-  const u = (cutIdx + 0.5) / numCuts;
+function cutIndexToWorldCoord(cutIdx: number, numCuts: number, sweepDir: 1 | -1): number {
+  const rawIdx = sweepDir >= 0 ? cutIdx : numCuts - 1 - cutIdx;
+  const u = (rawIdx + 0.5) / numCuts;
   return (u - 0.5) * SLAB_SIZE;
 }
 
-/**
- * Computes progressive unzip delay (seconds from far edge -> near edge) per pass & cutting school,
- * strictly bounded so every cell finishes splitting before the next pass handoff.
- */
 function computeSliceZipDelay(
   pass: CutPass,
   nextPass: CutPass | undefined,
@@ -352,7 +406,6 @@ function computeSliceZipDelay(
     else if (style === 'rock-chop') desired = Math.min(0.15, slot * 0.25);
     else desired = Math.min(0.05, slot * 0.10);
   } else {
-    // High-density rapid sweeps stay crisp & directional without lagging behind
     if (style === 'draw-slice' || style === 'score-glide') {
       desired = Math.min(0.075, pass.cutInterval * 1.15);
     } else if (style === 'rock-chop') {
@@ -376,20 +429,27 @@ interface KnifeLocalPose {
   drawOffset: number;
   pivotZ: number;
   impactEnergy: number;
+  indexPress: number;
+  gripTension: number;
+  flickFlash: number;
 }
 
 /**
- * Evaluates authentic real-human biomechanics for all 5 cutting schools.
- * Convention: negative `pitch` lifts the handle/hand (+Z) UP toward the overhead camera;
- * positive `pitch` dips the handle/heel downward!
+ * Evaluates authentic real-human biomechanics for all 5 cutting schools, enhanced with
+ * opening aiming micro-settle, material-linked sticky release, bidirectional sweep,
+ * index-finger pressure curves, and board-turn ergonomic coordinates.
  */
 function evaluateKnifeInPass(
   pass: CutPass,
   t: number,
   style: KnifeMotionStyle,
+  turnMode: TurnMode,
+  stickyAmt: number,
+  humanizeGain: number,
 ): KnifeLocalPose {
   const isV = pass.axis === 'vertical';
-  const rotY = isV ? 0 : Math.PI / 2;
+  const useBoardTurnH = turnMode === 'board-turn' && !isV;
+  const rotY = isV || useBoardTurnH ? 0 : Math.PI / 2;
 
   const restY = SLAB_HEIGHT + 0.72;
   const strikeY = SLAB_HEIGHT - 0.02;
@@ -402,6 +462,9 @@ function evaluateKnifeInPass(
   let drawOffset = 0;
   let pivotZ = 0;
   let impactEnergy = 0;
+  let indexPress = 0;
+  let gripTension = 0.25;
+  const flickFlash = 0;
 
   if (pass.numCuts === 1) {
     // --- SINGLE BIG OPENING CUT (Round 1 V & H) ---
@@ -410,7 +473,6 @@ function evaluateKnifeInPass(
     const postDur = Math.max(0.001, pass.endTime - pass.firstCutTime);
 
     if (style === 'draw-slice' || style === 'score-glide') {
-      // Reach forward-up (-Z), sink blade into far edge at tCut, then draw smoothly back (+Z) as seam unzips!
       const isScore = style === 'score-glide';
       const baseRoll = isScore ? 0.24 : 0.02;
       const reachForward = isScore ? -0.78 : -0.88;
@@ -418,57 +480,91 @@ function evaluateKnifeInPass(
 
       if (t <= pass.firstCutTime) {
         const u = clamp((t - pass.startTime) / preDur, 0, 1);
-        if (u < 0.58) {
-          const a = easeInOutCubic(u / 0.58);
+        if (u < 0.44) {
+          const a = easeInOutCubic(u / 0.44);
           y = lerp(restY, restY + 0.08, Math.sin(a * Math.PI));
           drawOffset = lerp(0.15, reachForward, a);
           pitch = lerp(-0.08, isScore ? -0.18 : -0.14, a);
           roll = lerp(0.04, baseRoll, a);
-        } else {
-          const d = (u - 0.58) / 0.42;
-          const snap = Math.pow(d, 2.5);
-          y = lerp(restY, strikeY, snap);
+          indexPress = 0.15 * a;
+        } else if (u < 0.68 && humanizeGain > 0.01) {
+          // Authentic 120ms opening aiming hover micro-settle before committing the cut!
+          const am = (u - 0.44) / 0.24;
+          const microSettle = Math.sin(am * Math.PI * 2) * (1 - am) * 0.042 * humanizeGain;
+          coord = microSettle;
+          y = lerp(restY, SLAB_HEIGHT + 0.16, easeInOutCubic(am));
           drawOffset = reachForward;
-          pitch = lerp(isScore ? -0.18 : -0.14, isScore ? -0.12 : -0.06, snap);
+          pitch = lerp(isScore ? -0.18 : -0.14, isScore ? -0.14 : -0.09, am);
+          roll = baseRoll + Math.sin(am * Math.PI) * 0.025 * humanizeGain;
+          indexPress = lerp(0.15, 0.45, am);
+          gripTension = lerp(0.3, 0.62, am);
+        } else {
+          const dStart = humanizeGain > 0.01 ? 0.68 : 0.58;
+          const d = clamp((u - dStart) / (1 - dStart), 0, 1);
+          const snap = Math.pow(d, 2.5);
+          const startY = humanizeGain > 0.01 ? SLAB_HEIGHT + 0.16 : restY;
+          y = lerp(startY, strikeY, snap);
+          drawOffset = reachForward;
+          pitch = lerp(isScore ? -0.14 : -0.09, isScore ? -0.12 : -0.06, snap);
           roll = baseRoll;
+          indexPress = lerp(0.45, 0.92, snap);
+          gripTension = lerp(0.62, 0.88, snap);
         }
       } else {
         const u = clamp((t - pass.firstCutTime) / postDur, 0, 1);
-        if (u < 0.62) {
-          // Silky sustained draw-pull matching progressive unzip cut seam!
-          const p = u / 0.62;
+        const stickWindow = 0.09 * stickyAmt * humanizeGain;
+        const drawEnd = 0.62;
+        const stickEnd = drawEnd + stickWindow;
+
+        if (u < drawEnd) {
+          const p = u / drawEnd;
           const drawE = easeInOutCubic(p);
           y = strikeY;
           drawOffset = lerp(reachForward, pullBack, drawE);
           pitch = lerp(isScore ? -0.12 : -0.06, isScore ? -0.06 : 0.04, drawE);
           roll = baseRoll;
           impactEnergy = p < 0.2 ? Math.exp(-p * 18) * 0.65 : 0.14 * Math.sin(p * Math.PI);
+          indexPress = 0.88 + 0.12 * Math.sin(p * Math.PI);
+          gripTension = 0.92;
+        } else if (u < stickEnd) {
+          // Material-linked sticky release micro-hesitation (jelly/clay/chocolate)!
+          const st = (u - drawEnd) / Math.max(0.001, stickWindow);
+          y = strikeY + 0.065 * st * st;
+          drawOffset = pullBack + 0.035 * Math.sin(st * Math.PI) * stickyAmt;
+          pitch = lerp(0.04, 0.0, st);
+          roll = baseRoll + 0.075 * stickyAmt * Math.sin(st * Math.PI * 2);
+          indexPress = lerp(0.82, 0.22, st);
+          gripTension = lerp(0.85, 0.35, st);
         } else {
-          const l = (u - 0.62) / 0.38;
+          const l = clamp((u - stickEnd) / Math.max(0.001, 1 - stickEnd), 0, 1);
           const lift = 1 - Math.pow(1 - l, 2.4);
-          y = lerp(strikeY, restY, lift);
+          y = lerp(strikeY + (stickWindow > 0 ? 0.065 : 0), restY, lift);
           drawOffset = lerp(pullBack, 0.20, easeInOutCubic(l));
-          pitch = lerp(0.04, -0.14, Math.sin(l * Math.PI));
+          pitch = lerp(0.02, -0.14, Math.sin(l * Math.PI));
           roll = lerp(baseRoll, 0.09, Math.sin(l * Math.PI));
+          indexPress = Math.max(0, 0.22 * (1 - l * 1.6));
+          gripTension = lerp(0.35, 0.18, l);
         }
       }
     } else if (style === 'rock-chop') {
-      // Tip stays low near far edge as physical fulcrum (pivotZ = -2.05); handle & hand lift ~26 deg (-0.45 rad) and rock down!
       pivotZ = -2.05;
       if (t <= pass.firstCutTime) {
         const u = clamp((t - pass.startTime) / preDur, 0, 1);
         if (u < 0.54) {
           const a = easeInOutCubic(u / 0.54);
           y = lerp(SLAB_HEIGHT + 0.16, SLAB_HEIGHT + 0.04, a);
-          pitch = lerp(-0.18, -0.45, a); // Handle/hand rises dramatically!
+          pitch = lerp(-0.18, -0.45, a);
           drawOffset = lerp(0.12, -0.24, a);
           roll = -0.03 * Math.sin(a * Math.PI);
+          indexPress = lerp(0.2, 0.5, a);
         } else {
           const d = (u - 0.54) / 0.46;
           const rock = Math.pow(d, 2.4);
           y = lerp(SLAB_HEIGHT + 0.04, strikeY, rock);
-          pitch = lerp(-0.45, 0.02, rock); // Smooth crescent heel-drop!
+          pitch = lerp(-0.45, 0.02, rock);
           drawOffset = lerp(-0.24, 0.26, rock);
+          indexPress = lerp(0.5, 0.96, rock);
+          gripTension = lerp(0.45, 0.92, rock);
         }
       } else {
         const u = clamp((t - pass.firstCutTime) / postDur, 0, 1);
@@ -478,40 +574,45 @@ function evaluateKnifeInPass(
           y = strikeY;
           pitch = 0.03 * Math.exp(-r * 4);
           drawOffset = 0.26 + 0.05 * r;
+          indexPress = lerp(0.95, 0.65, r);
+          gripTension = 0.85;
         } else {
           const l = (u - 0.26) / 0.74;
-          const lift = 1 - Math.pow(1 - l, 2.2);
+          const lift = 1 - Math.pow(1 - l, 2.2 + stickyAmt * 0.7 * humanizeGain);
           y = lerp(strikeY, SLAB_HEIGHT + 0.18, lift);
           pitch = lerp(0.0, -0.24, lift);
           drawOffset = lerp(0.31, 0.10, easeInOutCubic(l));
-          roll = 0.08 * Math.sin(l * Math.PI);
+          roll = (0.08 + 0.045 * stickyAmt * humanizeGain) * Math.sin(l * Math.PI);
+          indexPress = Math.max(0, 0.55 * (1 - l * 1.8));
+          gripTension = lerp(0.75, 0.22, l);
         }
       }
     } else if (style === 'press-cut') {
-      // Deliberate patissier touch-down pause (70ms feeling crisp shell resistance), then heavy decisive press-through!
       if (t <= pass.firstCutTime) {
         const u = clamp((t - pass.startTime) / preDur, 0, 1);
         if (u < 0.48) {
-          // Lower blade deliberately onto top surface of chocolate slab
           const a = easeInOutCubic(u / 0.48);
           y = lerp(restY, SLAB_HEIGHT + 0.12, a);
           pitch = lerp(-0.08, -0.02, a);
           drawOffset = 0.04;
+          indexPress = lerp(0.18, 0.42, a);
         } else if (u < 0.76) {
-          // Tactile 70ms+ hesitation feeling crisp shell before breaking through
           const h = (u - 0.48) / 0.28;
           y = SLAB_HEIGHT + 0.12 - 0.03 * h;
           pitch = -0.02 + 0.02 * h;
           roll = 0.025 * Math.sin(h * Math.PI);
           drawOffset = 0.04;
+          indexPress = lerp(0.42, 0.78, h);
+          gripTension = lerp(0.5, 0.85, h);
         } else {
-          // Heavy shoulder-weighted snap through the shell!
           const p = (u - 0.76) / 0.24;
           const snap = Math.pow(p, 2.8);
           y = lerp(SLAB_HEIGHT + 0.09, strikeY - 0.02, snap);
           pitch = lerp(0.0, 0.07, snap);
           drawOffset = lerp(0.04, -0.10, snap);
           roll = 0.04 * Math.sin(p * Math.PI);
+          indexPress = lerp(0.78, 1.0, snap);
+          gripTension = 1.0;
         }
       } else {
         const u = clamp((t - pass.firstCutTime) / postDur, 0, 1);
@@ -521,16 +622,20 @@ function evaluateKnifeInPass(
           y = strikeY - 0.02 * Math.exp(-r * 5) * Math.cos(r * 12);
           pitch = 0.07 * Math.exp(-r * 4);
           drawOffset = -0.10;
+          indexPress = lerp(1.0, 0.65, r);
+          gripTension = 0.9;
         } else {
           const l = (u - 0.30) / 0.70;
-          y = lerp(strikeY, restY, 1 - Math.pow(1 - l, 2.5));
+          y = lerp(strikeY, restY, 1 - Math.pow(1 - l, 2.5 + stickyAmt * 0.8 * humanizeGain));
           pitch = -0.09 * Math.sin(l * Math.PI);
-          roll = 0.08 * Math.sin(l * Math.PI);
+          roll = (0.08 + 0.05 * stickyAmt * humanizeGain) * Math.sin(l * Math.PI);
           drawOffset = lerp(-0.10, 0.04, easeInOutCubic(l));
+          indexPress = Math.max(0, 0.55 * (1 - l * 1.8));
+          gripTension = lerp(0.8, 0.2, l);
         }
       }
     } else {
-      // 'chef-tap': brisk kitchen chop with snappy anticipation & rebound
+      // 'chef-tap'
       if (t <= pass.firstCutTime) {
         const u = clamp((t - pass.startTime) / preDur, 0, 1);
         if (u < 0.56) {
@@ -538,21 +643,25 @@ function evaluateKnifeInPass(
           y = restY + 0.14 * Math.sin(a * Math.PI);
           pitch = -0.13 * Math.sin(a * Math.PI);
           drawOffset = -0.12 * easeInOutCubic(a);
+          indexPress = 0.25 + 0.25 * a;
         } else {
           const d = (u - 0.56) / 0.44;
           const snap = Math.pow(d, 3.2);
           y = lerp(restY, strikeY, snap);
           pitch = lerp(-0.08, 0.05, snap);
           drawOffset = lerp(-0.12, 0.14, snap);
+          indexPress = lerp(0.5, 0.96, snap);
+          gripTension = 0.9;
         }
       } else {
         const u = clamp((t - pass.firstCutTime) / postDur, 0, 1);
         impactEnergy = Math.exp(-u * 14);
         const l = clamp((u - 0.18) / 0.82, 0, 1);
-        y = lerp(strikeY, restY, 1 - Math.pow(1 - l, 2.5));
+        y = lerp(strikeY, restY, 1 - Math.pow(1 - l, 2.5 + stickyAmt * 0.6 * humanizeGain));
         pitch = -0.09 * Math.sin(l * Math.PI);
         roll = 0.09 * Math.sin(l * Math.PI);
         drawOffset = lerp(0.14, 0.0, l);
+        indexPress = Math.max(0, 0.7 * (1 - l * 1.6));
       }
     }
   } else if (!pass.isSweepMode) {
@@ -562,12 +671,13 @@ function evaluateKnifeInPass(
     const idx = clamp(Math.floor(rel), 0, pass.numCuts - 1);
     const f = clamp(rel - idx, 0, 1);
 
-    const targetCoord = cutIndexToWorldCoord(idx, pass.numCuts);
-    const prevCoord = idx === 0 ? targetCoord : cutIndexToWorldCoord(idx - 1, pass.numCuts);
+    const targetCoord = cutIndexToWorldCoord(idx, pass.numCuts, pass.sweepDir);
+    const prevCoord =
+      idx === 0 ? targetCoord : cutIndexToWorldCoord(idx - 1, pass.numCuts, pass.sweepDir);
     const moveDir = targetCoord >= prevCoord ? 1 : -1;
 
     const hVar = 1 + cutHash(pass.index, idx, 1) * 0.07;
-    const yawSeed = cutHash(pass.index, idx, 3) * 0.015;
+    const yawSeed = cutHash(pass.index, idx, 3) * 0.018 * humanizeGain;
     const densityScale = pass.numCuts >= 8 ? 0.68 : pass.numCuts >= 4 ? 0.84 : 1.0;
 
     if (style === 'draw-slice' || style === 'score-glide') {
@@ -575,47 +685,69 @@ function evaluateKnifeInPass(
       const baseRoll = isScore ? 0.23 : 0.02;
       const reach = (isScore ? -0.64 : -0.74) * densityScale;
       const pull = (isScore ? 0.58 : 0.66) * densityScale;
+      const stickTail = 0.065 * stickyAmt * humanizeGain * densityScale;
 
-      if (f < 0.30) {
-        // Curved lift-shift to next cut line while reaching forward
-        const u = f / 0.30;
+      if (f < 0.28) {
+        const u = f / 0.28;
         coord = lerp(prevCoord, targetCoord, easeInOutCubic(u));
         y = lerp(restY * 0.86, restY * 0.98, Math.sin(u * Math.PI));
         drawOffset = lerp(pull * 0.4, reach, easeInOutCubic(u));
         pitch = -0.14 * densityScale;
-        roll = baseRoll + moveDir * (isV ? -1 : 1) * 0.08 * Math.sin(u * Math.PI);
+        roll = baseRoll + moveDir * (isV || useBoardTurnH ? -1 : 1) * 0.08 * Math.sin(u * Math.PI);
         yawDrift = yawSeed * Math.sin(u * Math.PI);
+        indexPress = 0.16;
+        gripTension = 0.28;
       } else if (f < 0.48) {
-        // Plunge onto far end of cut line (lock dead-straight on coord!)
-        coord = targetCoord;
-        const d = (f - 0.30) / 0.18;
-        const snap = Math.pow(d, 2.5);
-        y = lerp(restY * 0.86, strikeY, snap);
+        const d = (f - 0.28) / 0.20;
+        // Brief micro-aiming settle on first cut of each discrete pass!
+        if (idx === 0 && d < 0.45 && humanizeGain > 0.01) {
+          const am = d / 0.45;
+          coord = targetCoord + Math.sin(am * Math.PI * 2) * (1 - am) * 0.032 * humanizeGain;
+          y = lerp(restY * 0.86, SLAB_HEIGHT + 0.15, easeInOutCubic(am));
+          indexPress = lerp(0.18, 0.48, am);
+        } else {
+          coord = targetCoord;
+          const pStart = idx === 0 && humanizeGain > 0.01 ? 0.45 : 0;
+          const sn = Math.pow(clamp((d - pStart) / (1 - pStart), 0, 1), 2.4);
+          const yFrom = idx === 0 && humanizeGain > 0.01 ? SLAB_HEIGHT + 0.15 : restY * 0.86;
+          y = lerp(yFrom, strikeY, sn);
+          indexPress = lerp(0.48, 0.92, sn);
+        }
         drawOffset = reach;
-        pitch = lerp(-0.14, isScore ? -0.10 : -0.05, snap) * densityScale;
+        pitch = lerp(-0.14, isScore ? -0.10 : -0.05, d) * densityScale;
         roll = baseRoll;
-      } else if (f < 0.80) {
-        // Silky draw-pull along cut line (unzips seam right behind blade!)
+        gripTension = lerp(0.4, 0.88, d);
+      } else if (f < 0.78) {
         coord = targetCoord;
-        const p = (f - 0.48) / 0.32;
+        const p = (f - 0.48) / 0.30;
         const e = easeInOutCubic(p);
         y = strikeY;
         drawOffset = lerp(reach, pull, e);
         pitch = lerp(isScore ? -0.10 : -0.05, isScore ? -0.04 : 0.03, e) * densityScale;
         roll = baseRoll;
         impactEnergy = p < 0.25 ? Math.exp(-p * 14) * 0.55 : 0;
-      } else {
-        // Wrist-flick lift out of cut
+        indexPress = 0.88 + 0.12 * Math.sin(p * Math.PI);
+        gripTension = 0.92;
+      } else if (f < 0.78 + stickTail) {
         coord = targetCoord;
-        const l = (f - 0.80) / 0.20;
-        y = lerp(strikeY, restY * 0.86, 1 - Math.pow(1 - l, 2.3));
+        const st = (f - 0.78) / Math.max(0.001, stickTail);
+        y = strikeY + 0.05 * st * st;
+        drawOffset = pull + 0.025 * Math.sin(st * Math.PI) * stickyAmt;
+        roll = baseRoll + 0.065 * stickyAmt * Math.sin(st * Math.PI * 2);
+        indexPress = lerp(0.8, 0.22, st);
+        gripTension = lerp(0.82, 0.35, st);
+      } else {
+        coord = targetCoord;
+        const l = clamp((f - (0.78 + stickTail)) / Math.max(0.001, 0.22 - stickTail), 0, 1);
+        y = lerp(strikeY + (stickTail > 0 ? 0.05 : 0), restY * 0.86, 1 - Math.pow(1 - l, 2.3));
         drawOffset = lerp(pull, pull * 0.4, l);
         pitch = -0.10 * Math.sin(l * Math.PI);
         roll = baseRoll + 0.07 * Math.sin(l * Math.PI);
+        indexPress = Math.max(0, 0.22 * (1 - l * 1.5));
+        gripTension = lerp(0.35, 0.22, l);
       }
       y = strikeY + (y - strikeY) * densityScale * hVar;
     } else if (style === 'rock-chop') {
-      // Tip-pivoted multi-cut chef rock-chop!
       pivotZ = -2.05;
       const rockAng = -0.40 * densityScale * hVar;
       if (f < 0.32) {
@@ -624,7 +756,8 @@ function evaluateKnifeInPass(
         y = SLAB_HEIGHT + 0.08 * Math.sin(u * Math.PI) + 0.03;
         pitch = lerp(-0.18 * densityScale, rockAng, easeInOutCubic(u));
         drawOffset = lerp(0.18, -0.20, easeInOutCubic(u)) * densityScale;
-        roll = moveDir * (isV ? -1 : 1) * 0.07 * Math.sin(u * Math.PI);
+        roll = moveDir * (isV || useBoardTurnH ? -1 : 1) * 0.07 * Math.sin(u * Math.PI);
+        indexPress = 0.35;
       } else if (f < 0.56) {
         coord = targetCoord;
         const d = (f - 0.32) / 0.24;
@@ -632,6 +765,8 @@ function evaluateKnifeInPass(
         y = lerp(SLAB_HEIGHT + 0.03, strikeY, rock);
         pitch = lerp(rockAng, 0.02, rock);
         drawOffset = lerp(-0.20, 0.22, rock) * densityScale;
+        indexPress = lerp(0.35, 0.96, rock);
+        gripTension = lerp(0.45, 0.92, rock);
       } else if (f < 0.72) {
         coord = targetCoord;
         const r = (f - 0.56) / 0.16;
@@ -639,26 +774,31 @@ function evaluateKnifeInPass(
         pitch = 0.02 * Math.exp(-r * 5);
         drawOffset = 0.22 * densityScale;
         impactEnergy = Math.exp(-r * 8) * 0.8;
+        indexPress = lerp(0.95, 0.6, r);
+        gripTension = 0.85;
       } else {
         coord = targetCoord;
         const l = (f - 0.72) / 0.28;
         y = lerp(strikeY, SLAB_HEIGHT + 0.03, l);
-        pitch = lerp(0.0, -0.18 * densityScale, 1 - Math.pow(1 - l, 2.1));
+        pitch = lerp(0.0, -0.18 * densityScale, 1 - Math.pow(1 - l, 2.1 + stickyAmt * 0.6 * humanizeGain));
         drawOffset = lerp(0.22, 0.18, l) * densityScale;
+        roll = 0.04 * stickyAmt * humanizeGain * Math.sin(l * Math.PI);
+        indexPress = lerp(0.6, 0.25, l);
       }
     } else if (style === 'press-cut') {
-      // Two-stage contact-pause + firm press-through on each cut!
       if (f < 0.28) {
         const u = f / 0.28;
         coord = lerp(prevCoord, targetCoord, easeInOutCubic(u));
         y = lerp(restY * 0.82, SLAB_HEIGHT + 0.12, easeInOutCubic(u));
-        roll = moveDir * (isV ? -1 : 1) * 0.06 * Math.sin(u * Math.PI);
+        roll = moveDir * (isV || useBoardTurnH ? -1 : 1) * 0.06 * Math.sin(u * Math.PI);
+        indexPress = 0.22;
       } else if (f < 0.42) {
-        // Brief tactile contact check on surface
         coord = targetCoord;
         const h = (f - 0.28) / 0.14;
         y = SLAB_HEIGHT + 0.11 - 0.02 * h;
         roll = 0.02 * Math.sin(h * Math.PI);
+        indexPress = lerp(0.25, 0.72, h);
+        gripTension = 0.75;
       } else if (f < 0.56) {
         coord = targetCoord;
         const p = (f - 0.42) / 0.14;
@@ -666,6 +806,8 @@ function evaluateKnifeInPass(
         y = lerp(SLAB_HEIGHT + 0.09, strikeY - 0.015, snap);
         pitch = 0.06 * snap;
         drawOffset = -0.08 * snap;
+        indexPress = lerp(0.72, 1.0, snap);
+        gripTension = 1.0;
       } else if (f < 0.72) {
         coord = targetCoord;
         const r = (f - 0.56) / 0.16;
@@ -673,16 +815,18 @@ function evaluateKnifeInPass(
         y = strikeY - 0.015 * Math.exp(-r * 5);
         pitch = 0.06 * Math.exp(-r * 4);
         drawOffset = -0.08;
+        indexPress = lerp(1.0, 0.65, r);
+        gripTension = 0.9;
       } else {
         coord = targetCoord;
         const l = (f - 0.72) / 0.28;
-        y = lerp(strikeY, restY * 0.82, 1 - Math.pow(1 - l, 2.5));
+        y = lerp(strikeY, restY * 0.82, 1 - Math.pow(1 - l, 2.5 + stickyAmt * 0.65 * humanizeGain));
         pitch = -0.07 * Math.sin(l * Math.PI);
         drawOffset = lerp(-0.08, 0.0, l);
+        indexPress = lerp(0.6, 0.2, l);
       }
       y = strikeY + (y - strikeY) * densityScale * hVar;
     } else {
-      // 'chef-tap': elbow-pivoted natural curved arc + brisk rhythmic chopping
       const normC = targetCoord / SLAB_HALF;
       const elbowArc = -0.18 * normC * normC;
       const isStrong = idx % 4 === 0;
@@ -690,10 +834,11 @@ function evaluateKnifeInPass(
         const u = f / 0.32;
         coord = lerp(prevCoord, targetCoord, easeInOutCubic(u));
         y = lerp(restY * 0.85, restY * (isStrong ? 1.04 : 0.92), Math.sin(u * Math.PI));
-        roll = moveDir * (isV ? -1 : 1) * 0.095 * Math.sin(u * Math.PI);
+        roll = moveDir * (isV || useBoardTurnH ? -1 : 1) * 0.095 * Math.sin(u * Math.PI);
         pitch = -0.11 * densityScale * Math.sin(u * Math.PI);
         drawOffset = elbowArc - 0.08;
         yawDrift = yawSeed * Math.sin(u * Math.PI);
+        indexPress = 0.28;
       } else if (f < 0.52) {
         coord = targetCoord;
         const d = (f - 0.32) / 0.20;
@@ -701,35 +846,36 @@ function evaluateKnifeInPass(
         y = lerp(restY * 0.85, strikeY, snap);
         pitch = lerp(-0.08, 0.05, snap) * densityScale;
         drawOffset = elbowArc + lerp(-0.08, 0.10, snap);
+        indexPress = lerp(0.3, 0.94, snap);
+        gripTension = 0.88;
       } else if (f < 0.66) {
         coord = targetCoord;
         const r = (f - 0.52) / 0.14;
         impactEnergy = Math.exp(-r * 8) * (isStrong ? 1.0 : 0.75);
         y = strikeY - 0.012 * Math.exp(-r * 5);
         drawOffset = elbowArc + 0.10;
+        indexPress = lerp(0.94, 0.58, r);
       } else {
         coord = targetCoord;
         const l = (f - 0.66) / 0.34;
         y = lerp(strikeY, restY * 0.85, 1 - Math.pow(1 - l, 2.4));
         pitch = -0.07 * Math.sin(l * Math.PI);
         drawOffset = elbowArc + lerp(0.10, -0.08, l);
+        indexPress = lerp(0.55, 0.24, l);
       }
       y = strikeY + (y - strikeY) * densityScale * hVar;
     }
   } else {
     // --- HIGH-DENSITY SPEED CHOPPING (16, 32, 64, 128 cuts) ---
-    // Smoothly transitions each school into an authentic high-speed master chef flow (zero jittery twitch!)
     const sweepT = clamp(
       (t - pass.firstCutTime) / Math.max(0.001, pass.lastCutTime - pass.firstCutTime),
       0,
       1,
     );
-    const startCoord = cutIndexToWorldCoord(0, pass.numCuts);
-    const endCoord = cutIndexToWorldCoord(pass.numCuts - 1, pass.numCuts);
+    const startCoord = cutIndexToWorldCoord(0, pass.numCuts, pass.sweepDir);
+    const endCoord = cutIndexToWorldCoord(pass.numCuts - 1, pass.numCuts, pass.sweepDir);
     coord = lerp(startCoord, endCoord, sweepT);
 
-    // Keep vertical knife bounce phase-locked to the accelerated audio cadence (sub-harmonic <= 15 Hz)
-    // so 20–37.7 Hz crescendos stay silky with zero 60fps aliasing.
     const rhythmHz = pass.rhythmCuts > 1 ? 1 / Math.max(0.005, pass.rhythmInterval) : 1;
     const visualSubDiv = Math.max(1, Math.ceil(rhythmHz / 15));
     const visualCuts = Math.max(2, Math.round((pass.rhythmCuts - 1) / visualSubDiv) + 1);
@@ -744,28 +890,31 @@ function evaluateKnifeInPass(
     const beatBoost = isStrongBeat ? 1.24 : 1.0;
     const baseAmp = pass.numCuts >= 64 ? 0.085 : pass.numCuts >= 32 ? 0.13 : 0.21;
 
-    // Gentle elbow-arc curve across board so the hand feels attached to a real arm
     const normC = coord / SLAB_HALF;
     const elbowCurve = -0.14 * normC * normC;
+    const sweepSign = (isV || useBoardTurnH ? -1 : 1) * pass.sweepDir;
 
     if (style === 'rock-chop') {
       pivotZ = -2.05;
       y = strikeY + 0.01 + bounce * baseAmp * 0.45;
       pitch = -(0.14 + 0.08 * (isStrongBeat ? 1 : 0)) * bounce;
       drawOffset = elbowCurve + 0.08 * Math.cos(phase * Math.PI);
-      roll = (isV ? -1 : 1) * 0.055;
+      roll = sweepSign * 0.055;
     } else if (style === 'draw-slice' || style === 'score-glide') {
       y = strikeY + 0.015 + bounce * baseAmp * 0.75 * beatBoost;
       const sawAmp = pass.numCuts >= 64 ? 0.09 : pass.numCuts >= 32 ? 0.14 : 0.22;
       drawOffset = elbowCurve + sawAmp * Math.cos(phase * Math.PI);
-      roll = style === 'score-glide' ? 0.20 : (isV ? -1 : 1) * 0.06;
+      roll = style === 'score-glide' ? 0.20 : sweepSign * 0.06;
       pitch = -0.06 * bounce;
     } else {
       y = strikeY + 0.018 + bounce * baseAmp * beatBoost;
       drawOffset = elbowCurve + 0.05 * Math.cos(phase * Math.PI);
-      roll = (isV ? -1 : 1) * (0.07 + 0.03 * Math.cos(frac * Math.PI));
+      roll = sweepSign * (0.07 + 0.03 * Math.cos(frac * Math.PI));
       pitch = (isStrongBeat ? -0.05 : -0.02) * bounce;
     }
+
+    indexPress = clamp(0.62 + (1 - bounce) * 0.34, 0.35, 0.96);
+    gripTension = 0.78 + (1 - bounce) * 0.18;
 
     if (frac < 0.24) {
       impactEnergy = Math.exp(-(frac / 0.24) * 3.8) * (isStrongBeat ? 0.58 : 0.28);
@@ -779,6 +928,7 @@ function evaluateKnifeInPass(
       );
       y = lerp(SLAB_HEIGHT + 0.42, strikeY + 0.03, easeInCubic(preT));
       pitch = lerp(-0.10, 0.0, preT);
+      indexPress = lerp(0.25, 0.72, preT);
     } else if (t > pass.lastCutTime) {
       const postT = clamp(
         (t - pass.lastCutTime) / Math.max(0.001, pass.endTime - pass.lastCutTime),
@@ -787,21 +937,464 @@ function evaluateKnifeInPass(
       );
       y = lerp(strikeY + 0.03, SLAB_HEIGHT + 0.42, easeOutCubic(postT));
       pitch = -0.09 * Math.sin(postT * Math.PI);
+      indexPress = lerp(0.72, 0.2, postT);
     }
   }
 
   // Subtle airborne human hand micro-breathing (strictly 0 when blade touches slab!)
-  const airMask = smoothstep(clamp((y - (strikeY + 0.06)) / 0.28, 0, 1));
+  const airMask = smoothstep(clamp((y - (strikeY + 0.06)) / 0.28, 0, 1)) * humanizeGain;
   if (airMask > 0.001) {
     const breath = handBreath(t);
-    roll += breath * 0.015 * airMask;
-    pitch += handBreath(t + 1.3) * 0.010 * airMask;
-    yawDrift += handBreath(t + 2.7) * 0.007 * airMask;
+    roll += breath * 0.018 * airMask;
+    pitch += handBreath(t + 1.3) * 0.012 * airMask;
+    yawDrift += handBreath(t + 2.7) * 0.009 * airMask;
   }
 
-  return isV
-    ? { x: coord, y, z: 0, rotY, pitch, roll, yawDrift, drawOffset, pivotZ, impactEnergy }
-    : { x: 0, y, z: coord, rotY, pitch, roll, yawDrift, drawOffset, pivotZ, impactEnergy };
+  // Map slab-local cut line into world XZ:
+  // - Vertical pass: x = coord, z = 0, rotY = 0
+  // - Board-turn horizontal pass (slab rotated -PI/2 CW): localZ = coord -> worldX = -coord, z = 0, rotY = 0!
+  // - Wrist-turn horizontal pass (slab upright): x = 0, z = coord, rotY = +PI/2
+  if (isV) {
+    return {
+      x: coord,
+      y,
+      z: 0,
+      rotY,
+      pitch,
+      roll,
+      yawDrift,
+      drawOffset,
+      pivotZ,
+      impactEnergy,
+      indexPress,
+      gripTension,
+      flickFlash,
+    };
+  }
+  if (useBoardTurnH) {
+    return {
+      x: -coord,
+      y,
+      z: 0,
+      rotY: 0,
+      pitch,
+      roll,
+      yawDrift,
+      drawOffset,
+      pivotZ,
+      impactEnergy,
+      indexPress,
+      gripTension,
+      flickFlash,
+    };
+  }
+  return {
+    x: 0,
+    y,
+    z: coord,
+    rotY,
+    pitch,
+    roll,
+    yawDrift,
+    drawOffset,
+    pivotZ,
+    impactEnergy,
+    indexPress,
+    gripTension,
+    flickFlash,
+  };
+}
+
+interface RawMotionSample {
+  knife: KnifeLocalPose & { visible: boolean };
+  boardRotY: number;
+  segment: 'pass' | 'gap' | 'outro';
+  pass: CutPass;
+  nextPass?: CutPass;
+  gapU: number;
+  outroU: number;
+}
+
+function evaluateRawMotionAt(
+  passes: CutPass[],
+  t: number,
+  motionStyle: KnifeMotionStyle,
+  turnMode: TurnMode,
+  stickyAmt: number,
+  humanizeGain: number,
+): RawMotionSample {
+  const lastPass = passes[passes.length - 1];
+
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i];
+    const next = passes[i + 1];
+
+    if (t >= p.startTime && t <= p.endTime) {
+      const k = evaluateKnifeInPass(p, t, motionStyle, turnMode, stickyAmt, humanizeGain);
+      const boardRotY = turnMode === 'board-turn' && p.axis === 'horizontal' ? -Math.PI / 2 : 0;
+      return {
+        knife: { ...k, visible: true },
+        boardRotY,
+        segment: 'pass',
+        pass: p,
+        nextPass: next,
+        gapU: 0,
+        outroU: 0,
+      };
+    }
+
+    if (next && t > p.endTime && t < next.startTime) {
+      const u = clamp((t - p.endTime) / Math.max(0.001, next.startTime - p.endTime), 0, 1);
+      const easeU = easeInOutCubic(u);
+      const rotU = flourishOvershoot(u);
+      const from = evaluateKnifeInPass(p, p.endTime, motionStyle, turnMode, stickyAmt, humanizeGain);
+      const to = evaluateKnifeInPass(next, next.startTime, motionStyle, turnMode, stickyAmt, humanizeGain);
+
+      const arc = Math.sin(u * Math.PI);
+      const liftApex = SLAB_HEIGHT + (turnMode === 'board-turn' ? 1.28 : 1.42);
+      const baseY = lerp(from.y, to.y, easeU);
+      const arcY = Math.max(baseY, lerp(baseY, liftApex, Math.pow(arc, 0.85)));
+
+      const turnDir = next.axis === 'horizontal' ? 1 : -1;
+      const fromBoardRot = turnMode === 'board-turn' && p.axis === 'horizontal' ? -Math.PI / 2 : 0;
+      const toBoardRot = turnMode === 'board-turn' && next.axis === 'horizontal' ? -Math.PI / 2 : 0;
+      const boardRotY = lerp(fromBoardRot, toBoardRot, easeU);
+
+      // Authentic human interlude micro-gestures during gaps (flick / inspect / regrip / sweep)!
+      let extraYaw = 0;
+      let extraRoll = 0;
+      let extraPitch = 0;
+      let extraDraw = 0;
+      let extraY = 0;
+      let flickFlash = 0;
+      let gapIndexPress = lerp(from.indexPress, to.indexPress, easeU) * 0.45;
+      let gapTension = 0.25;
+
+      if (humanizeGain > 0.01) {
+        if (p.interludeType === 'flick') {
+          // Brisk damped double-frequency wrist crumb-flick + brushed-steel specular flash!
+          const env = Math.pow(arc, 1.25);
+          extraYaw = Math.sin(u * Math.PI * 4.5) * 0.14 * env * humanizeGain;
+          extraRoll = 0.34 * env * humanizeGain;
+          extraPitch = -0.09 * env * humanizeGain;
+          flickFlash = env * humanizeGain;
+        } else if (p.interludeType === 'inspect') {
+          // Graceful outward wrist roll ~28° catching overhead studio softbox sheen along steel bevel
+          extraRoll = 0.42 * arc * humanizeGain;
+          extraPitch = -0.11 * arc * humanizeGain;
+          extraYaw = -0.07 * arc * humanizeGain;
+          flickFlash = Math.pow(arc, 1.1) * 0.92 * humanizeGain;
+        } else if (p.interludeType === 'regrip') {
+          // Subtle mid-air finger relaxation & micro-bounce regrip before next pass
+          const regripDip = Math.sin(u * Math.PI * 2) * arc;
+          extraY = -0.10 * Math.max(0, regripDip) * humanizeGain;
+          extraDraw = -0.14 * arc * humanizeGain;
+          gapIndexPress = clamp(0.10 + 0.55 * Math.pow(Math.max(0, Math.sin((u - 0.35) * Math.PI)), 2), 0.05, 0.7);
+          gapTension = lerp(0.12, 0.58, smoothstep((u - 0.4) / 0.5));
+          flickFlash = 0.35 * arc * humanizeGain;
+        } else {
+          // Fast high-density pro flow
+          extraRoll = turnDir * 0.14 * arc * humanizeGain;
+          flickFlash = 0.25 * arc * humanizeGain;
+        }
+      }
+
+      const elbowArcX = (turnMode === 'board-turn' ? 0.36 : 0.34) * arc;
+      const elbowArcZ = (turnMode === 'board-turn' ? 0.22 : 0.28) * arc;
+
+      return {
+        knife: {
+          x: lerp(from.x, to.x, easeU) + elbowArcX,
+          y: arcY + extraY,
+          z: lerp(from.z, to.z, easeU) + elbowArcZ,
+          rotY: lerp(from.rotY, to.rotY, rotU),
+          pitch: lerp(from.pitch, to.pitch, easeU) - 0.14 * arc + extraPitch,
+          roll: lerp(from.roll, to.roll, easeU) + (turnMode === 'board-turn' ? 0.10 : turnDir * 0.24) * arc + extraRoll,
+          yawDrift: extraYaw,
+          drawOffset: lerp(from.drawOffset, to.drawOffset, easeU) + 0.16 * arc + extraDraw,
+          pivotZ: lerp(from.pivotZ, to.pivotZ, easeU),
+          impactEnergy: 0,
+          indexPress: gapIndexPress,
+          gripTension: gapTension,
+          flickFlash,
+          visible: true,
+        },
+        boardRotY,
+        segment: 'gap',
+        pass: p,
+        nextPass: next,
+        gapU: u,
+        outroU: 0,
+      };
+    }
+  }
+
+  // Outro: right hand pulls off right/bottom edge; in board-turn mode, slab smoothly rotates upright 0°!
+  const exitStart = lastPass.endTime;
+  const exitDur = 0.68;
+  const u = clamp((t - exitStart) / exitDur, 0, 1);
+  const from = evaluateKnifeInPass(lastPass, lastPass.endTime, motionStyle, turnMode, stickyAmt, humanizeGain);
+  const easeU = smoothstep(u);
+  const boardRotY =
+    turnMode === 'board-turn' && lastPass.axis === 'horizontal'
+      ? lerp(-Math.PI / 2, 0, easeInOutCubic(u))
+      : 0;
+
+  return {
+    knife: {
+      x: from.x + 3.2 * easeU,
+      y: from.y + 1.15 * easeU,
+      z: from.z + 2.4 * easeU,
+      rotY: from.rotY + 0.10 * easeU,
+      pitch: from.pitch - 0.14 * easeU,
+      roll: from.roll + 0.16 * easeU,
+      yawDrift: 0,
+      drawOffset: from.drawOffset + 1.2 * easeU,
+      pivotZ: from.pivotZ,
+      impactEnergy: 0,
+      indexPress: from.indexPress * (1 - easeU),
+      gripTension: 0.15 * (1 - easeU),
+      flickFlash: 0,
+      visible: u < 0.99,
+    },
+    boardRotY,
+    segment: 'outro',
+    pass: lastPass,
+    gapU: 0,
+    outroU: u,
+  };
+}
+
+/**
+ * Evaluates anatomically coordinated left stabilizing hand pose (100% pure function of t):
+ * - R1–R4 (<=8 cuts): cat-claw steadies left edge, proactively stepping back as right blade approaches.
+ * - Board-turn gaps & outro straighten: gracefully pivots slab 90° clockwise / back upright.
+ * - Dense high-speed sweeps (32+ cuts) & final hold: smoothly glides off-frame so full pixel portrait shines.
+ */
+function evaluateLeftHand(
+  raw: RawMotionSample,
+  t: number,
+  turnMode: TurnMode,
+  enableLeftHand: boolean,
+  humanizeGain: number,
+): TimelineState['leftHand'] {
+  if (!enableLeftHand) {
+    return {
+      x: -4.6,
+      y: SLAB_HEIGHT + 0.25,
+      z: 2.6,
+      rotY: -0.7,
+      pinch: 0,
+      wristBend: 0,
+      opacity: 0,
+      visible: false,
+    };
+  }
+
+  const knife = raw.knife;
+  const totalRotY = knife.rotY + knife.yawDrift;
+  const knifeWorldX = knife.x + Math.sin(totalRotY) * knife.drawOffset;
+  const knifeWorldZ = knife.z + Math.cos(totalRotY) * knife.drawOffset;
+
+  const offX = -4.25;
+  const offZ = 2.65;
+  const offRotY = -0.82;
+  const breath = handBreath(t + 1.1) * humanizeGain;
+
+  const computeSteadyPose = (p: CutPass): { x: number; y: number; z: number; rotY: number; pinch: number; presence: number } => {
+    // Presence: 1.0 for R1..R4 (1..8 cuts), 0.72 pulled back on R5 (16 cuts), 0 withdrawn on 32+ ultra-dense passes
+    if (p.numCuts >= 32) {
+      return { x: offX, y: SLAB_HEIGHT + 0.22, z: offZ, rotY: offRotY, pinch: 0, presence: 0 };
+    }
+
+    const isHorizontalWrist = turnMode === 'wrist-turn' && p.axis === 'horizontal';
+    if (isHorizontalWrist) {
+      // During horizontal wrist-turn passes, steady the far-left / lower-left edge safely away from blade tip
+      const safeZ = clamp(knifeWorldZ + 1.38, -0.95, 1.92);
+      const pullBack = p.numCuts >= 16 ? 0.45 : 0;
+      return {
+        x: -2.26 - pullBack,
+        y: SLAB_HEIGHT + 0.03,
+        z: safeZ,
+        rotY: -0.80,
+        pinch: clamp(0.32 + knife.indexPress * 0.45, 0.2, 0.85),
+        presence: p.numCuts >= 16 ? 0.85 : 1.0,
+      };
+    }
+
+    // Vertical cuts (and ALL board-turn cuts!): cat-claw rests firmly on the left slab edge,
+    // entering gracefully from bottom-left and stepping back with full clearance on far-left columns!
+    const safeRetreatX = clamp(knifeWorldX - 1.85, -3.25, -1.22);
+    const pullBack = p.numCuts >= 16 ? 0.35 : 0;
+    const x = safeRetreatX - pullBack;
+    const approach = clamp((-knifeWorldX + 0.3) / 1.8, 0, 1);
+    const z = 0.58 + approach * 0.24 + breath * 0.035;
+    const rotY = -0.44 - approach * 0.12 + breath * 0.025;
+    const pinch = clamp(0.38 + knife.indexPress * 0.55 - approach * 0.15, 0.20, 0.96);
+
+    return {
+      x,
+      y: SLAB_HEIGHT + 0.015 + approach * 0.045,
+      z,
+      rotY,
+      pinch,
+      presence: p.numCuts >= 16 ? 0.85 : 1.0,
+    };
+  };
+
+  if (raw.segment === 'pass') {
+    const p = raw.pass;
+    const sp = computeSteadyPose(p);
+
+    // Smooth entry on very first pass (first 0.35s)
+    let entryBlend = 1.0;
+    if (p.index === 0) {
+      entryBlend = smoothstep((t - p.startTime) / 0.36);
+    }
+
+    // Smooth graceful withdrawal at start of first 32-cut dense sweep (if not in board-turn gap)
+    if (sp.presence < 0.01) {
+      return {
+        x: offX,
+        y: SLAB_HEIGHT + 0.24,
+        z: offZ,
+        rotY: offRotY,
+        pinch: 0,
+        wristBend: 0,
+        opacity: 0,
+        visible: false,
+      };
+    }
+
+    const x = lerp(offX, sp.x, entryBlend);
+    const z = lerp(offZ, sp.z, entryBlend);
+    const y = lerp(SLAB_HEIGHT + 0.28, sp.y, entryBlend);
+    const rotY = lerp(offRotY, sp.rotY, entryBlend);
+
+    return {
+      x,
+      y,
+      z,
+      rotY,
+      pinch: sp.pinch * entryBlend,
+      wristBend: breath * 0.08,
+      opacity: clamp(entryBlend * sp.presence, 0, 1),
+      visible: entryBlend > 0.01,
+    };
+  }
+
+  if (raw.segment === 'gap' && raw.nextPass) {
+    const u = raw.gapU;
+    const eu = easeInOutCubic(u);
+    const arc = Math.sin(u * Math.PI);
+    const prevPose = computeSteadyPose(raw.pass);
+    const nextPose = computeSteadyPose(raw.nextPass);
+
+    if (turnMode === 'board-turn') {
+      // Left hand glides in cleanly onto slab edge and physically pivots the block 90°!
+      const isTurningCW = raw.nextPass.axis === 'horizontal';
+      const engage = smoothstep(u / 0.24) * smoothstep((1 - u) / 0.24);
+      const turnX = -1.42 + 0.22 * arc;
+      const turnZ = isTurningCW ? lerp(0.76, 0.08, eu) : lerp(0.08, 0.76, eu);
+      const turnRotY = isTurningCW ? lerp(-0.52, -0.22, eu) : lerp(-0.22, -0.52, eu);
+
+      const baseFromX = prevPose.presence > 0.1 ? prevPose.x : offX;
+      const baseFromZ = prevPose.presence > 0.1 ? prevPose.z : offZ;
+      const baseFromRot = prevPose.presence > 0.1 ? prevPose.rotY : offRotY;
+      const baseToX = nextPose.presence > 0.1 ? nextPose.x : offX;
+      const baseToZ = nextPose.presence > 0.1 ? nextPose.z : offZ;
+      const baseToRot = nextPose.presence > 0.1 ? nextPose.rotY : offRotY;
+
+      const x = lerp(lerp(baseFromX, baseToX, eu), turnX, engage);
+      const z = lerp(lerp(baseFromZ, baseToZ, eu), turnZ, engage);
+      const rotY = lerp(lerp(baseFromRot, baseToRot, eu), turnRotY, engage);
+      const y = SLAB_HEIGHT + 0.03 + 0.12 * (1 - engage);
+      const presence = Math.max(lerp(prevPose.presence, nextPose.presence, eu), engage);
+
+      return {
+        x,
+        y,
+        z,
+        rotY,
+        pinch: 0.82 * engage,
+        wristBend: (isTurningCW ? -0.14 : 0.14) * arc * humanizeGain,
+        opacity: clamp(presence, 0, 1),
+        visible: presence > 0.02,
+      };
+    }
+
+    // Wrist-turn gap: smooth hand reposition or gentle exit before 32+ dense sweeps
+    const presence = lerp(prevPose.presence, nextPose.presence, eu);
+    if (presence < 0.02) {
+      return {
+        x: offX,
+        y: SLAB_HEIGHT + 0.24,
+        z: offZ,
+        rotY: offRotY,
+        pinch: 0,
+        wristBend: 0,
+        opacity: 0,
+        visible: false,
+      };
+    }
+    return {
+      x: lerp(prevPose.x, nextPose.x, eu) - 0.18 * arc,
+      y: lerp(prevPose.y, nextPose.y, eu) + 0.14 * arc,
+      z: lerp(prevPose.z, nextPose.z, eu) + 0.12 * arc,
+      rotY: lerp(prevPose.rotY, nextPose.rotY, eu),
+      pinch: lerp(prevPose.pinch, nextPose.pinch, eu) * (1 - 0.6 * arc),
+      wristBend: breath * 0.08,
+      opacity: clamp(presence, 0, 1),
+      visible: true,
+    };
+  }
+
+  // Outro: in board-turn mode, left hand gently straightens completed slab from -90° back to 0° then glides off!
+  const exitElapsed = t - raw.pass.endTime;
+  if (turnMode === 'board-turn' && raw.pass.axis === 'horizontal') {
+    const turnDur = 0.68;
+    const withdrawDur = 0.44;
+    if (exitElapsed < turnDur + withdrawDur) {
+      if (exitElapsed < turnDur) {
+        const u = clamp(exitElapsed / turnDur, 0, 1);
+        const eu = easeInOutCubic(u);
+        const engage = smoothstep(u / 0.22);
+        return {
+          x: lerp(offX, -1.78 + 0.18 * Math.sin(u * Math.PI), engage),
+          y: lerp(SLAB_HEIGHT + 0.22, SLAB_HEIGHT + 0.03, engage),
+          z: lerp(offZ, lerp(-0.22, 0.56, eu), engage),
+          rotY: lerp(offRotY, lerp(-0.34, -0.74, eu), engage),
+          pinch: 0.78 * engage * (1 - 0.3 * u),
+          wristBend: 0.12 * Math.sin(u * Math.PI) * humanizeGain,
+          opacity: engage,
+          visible: engage > 0.02,
+        };
+      }
+      const w = clamp((exitElapsed - turnDur) / withdrawDur, 0, 1);
+      const ew = smoothstep(w);
+      return {
+        x: lerp(-1.78, offX, ew),
+        y: lerp(SLAB_HEIGHT + 0.03, SLAB_HEIGHT + 0.32, ew),
+        z: lerp(0.56, offZ, ew),
+        rotY: lerp(-0.74, offRotY, ew),
+        pinch: 0.4 * (1 - ew),
+        wristBend: 0,
+        opacity: 1 - ew,
+        visible: ew < 0.98,
+      };
+    }
+  }
+
+  return {
+    x: offX,
+    y: SLAB_HEIGHT + 0.3,
+    z: offZ,
+    rotY: offRotY,
+    pinch: 0,
+    wristBend: 0,
+    opacity: 0,
+    visible: false,
+  };
 }
 
 function computeRecentImpactPulse(
@@ -851,8 +1444,22 @@ function computeRecentImpactPulse(
 export function evaluateTimeline(
   schedule: TimelineSchedule,
   rawTime: number,
-  motionStyle: KnifeMotionStyle = 'draw-slice',
+  motionOrOptions: KnifeMotionStyle | EvaluateTimelineOptions = 'draw-slice',
 ): TimelineState {
+  const opts: EvaluateTimelineOptions =
+    typeof motionOrOptions === 'string'
+      ? { motionStyle: motionOrOptions }
+      : motionOrOptions;
+
+  const motionStyle: KnifeMotionStyle = opts.motionStyle ?? 'draw-slice';
+  const materialStyle: MaterialStyle = opts.materialStyle ?? 'chocolate';
+  const humanizeLevel: HumanizeLevel = opts.humanizeLevel ?? 'vivid';
+  const turnMode: TurnMode = opts.turnMode ?? 'board-turn';
+  const enableLeftHand: boolean = opts.enableLeftHand ?? true;
+
+  const humanizeGain = getHumanizeGain(humanizeLevel);
+  const stickyAmt = getMaterialStickiness(materialStyle);
+
   const t = clamp(rawTime, 0, schedule.duration);
   const { passes } = schedule;
   const lastPass = passes[passes.length - 1];
@@ -887,107 +1494,86 @@ export function evaluateTimeline(
     motionStyle,
   );
 
-  let knifePose: TimelineState['knife'] = {
-    x: 0,
-    y: SLAB_HEIGHT + 1.0,
-    z: 0,
-    rotY: 0,
-    pitch: 0,
-    roll: 0,
-    yawDrift: 0,
-    drawOffset: 0,
-    pivotZ: 0,
-    impactEnergy: 0,
-    visible: true,
-  };
+  // Evaluate raw 6-DOF pose + deterministic central-difference lateral velocity for forearm lag
+  const raw = evaluateRawMotionAt(passes, t, motionStyle, turnMode, stickyAmt, humanizeGain);
+  const k = raw.knife;
 
-  let foundSegment = false;
-  for (let i = 0; i < passes.length; i++) {
-    const p = passes[i];
-    const next = passes[i + 1];
+  let wristBend = 0;
+  let forearmLag = 0;
+  let indexPress = 0;
+  let gripTension = 0;
+  let flickFlash = 0;
 
-    if (t >= p.startTime && t <= p.endTime) {
-      const k = evaluateKnifeInPass(p, t, motionStyle);
-      knifePose = { ...k, visible: true };
-      foundSegment = true;
-      break;
-    }
+  if (humanizeGain > 0.001 && k.visible) {
+    const totalRotY = k.rotY + k.yawDrift;
+    const sinY = Math.sin(totalRotY);
+    const cosY = Math.cos(totalRotY);
+    const centerX = k.x + sinY * k.drawOffset;
+    const centerZ = k.z + cosY * k.drawOffset;
 
-    if (next && t > p.endTime && t < next.startTime) {
-      // Anatomically natural right-hand 90-degree wrist + elbow arc transition
-      const u = clamp((t - p.endTime) / Math.max(0.001, next.startTime - p.endTime), 0, 1);
-      const easeU = easeInOutCubic(u);
-      const rotU = flourishOvershoot(u);
-      const from = evaluateKnifeInPass(p, p.endTime, motionStyle);
-      const to = evaluateKnifeInPass(next, next.startTime, motionStyle);
+    // 1. Virtual right-elbow anchored anatomical IK wrist bend (keeps blade 100% locked straight!)
+    const hBlend = clamp(totalRotY / (Math.PI * 0.5), 0, 1);
+    const elbowX = lerp(2.95, 6.45, hBlend);
+    const elbowZ = lerp(6.35, 2.75, hBlend);
+    const wristWorldX = centerX + sinY * 3.71 + cosY * 0.54;
+    const wristWorldZ = centerZ + cosY * 3.71 - sinY * 0.54;
+    const toElbowAngle = Math.atan2(elbowX - wristWorldX, elbowZ - wristWorldZ);
+    const diff = wrapAngle(toElbowAngle - totalRotY);
+    wristBend = clamp(diff * 0.72, -0.42, 0.42) * humanizeGain;
 
-      const arc = Math.sin(u * Math.PI);
-      const liftApex = SLAB_HEIGHT + 1.42;
-      const baseY = lerp(from.y, to.y, easeU);
-      const arcY = Math.max(baseY, lerp(baseY, liftApex, Math.pow(arc, 0.85)));
+    // Subtle airborne wrist micro-breathing
+    const airMask = smoothstep(clamp((k.y - (SLAB_HEIGHT + 0.06)) / 0.28, 0, 1));
+    wristBend += handBreath(t + 0.6) * 0.022 * airMask * humanizeGain;
 
-      const turnDir = next.axis === 'horizontal' ? 1 : -1;
-      // Right-hand naturally sweeps slightly toward bottom-right (+X, +Z) elbow pivot during 90-deg turn
-      const elbowArcX = 0.34 * arc;
-      const elbowArcZ = 0.28 * arc;
+    // 2. Deterministic central-difference lateral velocity -> forearm/sleeve follow-through lag
+    const hDt = 0.028;
+    const rawPrev = evaluateRawMotionAt(
+      passes,
+      clamp(t - hDt, 0, schedule.duration),
+      motionStyle,
+      turnMode,
+      stickyAmt,
+      humanizeGain,
+    );
+    const rawNext = evaluateRawMotionAt(
+      passes,
+      clamp(t + hDt, 0, schedule.duration),
+      motionStyle,
+      turnMode,
+      stickyAmt,
+      humanizeGain,
+    );
+    const vx = (rawNext.knife.x - rawPrev.knife.x) / (2 * hDt);
+    const vz = (rawNext.knife.z - rawPrev.knife.z) / (2 * hDt);
+    // Project velocity onto knife's local lateral right axis (+X local = (cosY, -sinY))
+    const vLat = vx * cosY - vz * sinY;
+    forearmLag = clamp(-vLat * 0.032, -0.17, 0.17) * humanizeGain;
 
-      knifePose = {
-        x: lerp(from.x, to.x, easeU) + elbowArcX,
-        y: arcY,
-        z: lerp(from.z, to.z, easeU) + elbowArcZ,
-        rotY: lerp(from.rotY, to.rotY, rotU),
-        pitch: lerp(from.pitch, to.pitch, easeU) - 0.14 * arc,
-        roll: lerp(from.roll, to.roll, easeU) + turnDir * 0.24 * arc,
-        yawDrift: 0,
-        drawOffset: lerp(from.drawOffset, to.drawOffset, easeU) + 0.16 * arc,
-        pivotZ: lerp(from.pivotZ, to.pivotZ, easeU),
-        impactEnergy: 0,
-        visible: true,
-      };
-      foundSegment = true;
-      break;
-    }
+    indexPress = clamp(k.indexPress, 0, 1) * humanizeGain;
+    gripTension = clamp(k.gripTension, 0, 1) * humanizeGain;
+    flickFlash = clamp(k.flickFlash, 0, 1) * humanizeGain;
   }
 
-  if (!foundSegment) {
-    // Outro: right hand smoothly pulls back off the right/bottom edge, leaving pristine final portrait
-    const exitStart = lastPass.endTime;
-    const exitDur = 0.62;
-    const u = clamp((t - exitStart) / exitDur, 0, 1);
-    const from = evaluateKnifeInPass(lastPass, lastPass.endTime, motionStyle);
-    const easeU = smoothstep(u);
+  const leftHand = evaluateLeftHand(raw, t, turnMode, enableLeftHand, humanizeGain);
 
-    knifePose = {
-      x: from.x + 3.2 * easeU,
-      y: from.y + 1.15 * easeU,
-      z: from.z + 2.4 * easeU,
-      rotY: from.rotY + 0.10 * easeU,
-      pitch: from.pitch - 0.14 * easeU,
-      roll: from.roll + 0.16 * easeU,
-      yawDrift: 0,
-      drawOffset: from.drawOffset + 1.2 * easeU,
-      pivotZ: from.pivotZ,
-      impactEnergy: 0,
-      visible: u < 0.99,
-    };
-  }
-
-  // Organic tabletop camera breathing + tasteful impact micro-punch + gentle knife follow
+  // Organic tabletop camera breathing + tasteful impact micro-punch + gentle board-turn resonance
   const normT = t / Math.max(0.001, schedule.duration);
   const impactPulse = computeRecentImpactPulse(passes, t, motionStyle);
-  const trackWeight = knifePose.visible ? 0.018 : 0;
+  const trackWeight = k.visible ? 0.018 : 0;
+  const turnRollBreath = Math.sin(raw.boardRotY * 2) * 0.022 * humanizeGain;
 
   const camera = {
     roll:
       0.030 * Math.cos(normT * Math.PI * 1.65 + 0.35) +
+      turnRollBreath +
       0.003 * impactPulse * Math.sin(t * 48),
     offsetX:
       0.055 * Math.sin(normT * Math.PI * 1.3) +
-      knifePose.x * trackWeight +
+      k.x * trackWeight +
       0.005 * impactPulse * Math.sin(t * 70),
     offsetZ:
       0.042 * Math.cos(normT * Math.PI * 1.15) +
-      knifePose.z * trackWeight +
+      k.z * trackWeight +
       0.008 * impactPulse * Math.cos(t * 82),
     zoomScale: 1.0 + 0.01 * Math.sin(normT * Math.PI) + 0.004 * impactPulse,
   };
@@ -1002,6 +1588,9 @@ export function evaluateTimeline(
     activePassIndex,
     isFinished,
     axis: activePass.axis,
+    sweepDir: activePass.sweepDir,
+    zipDir: 1,
+    boardRotY: raw.boardRotY,
     colsBefore: activePass.colsBefore,
     rowsBefore: activePass.rowsBefore,
     colsAfter: activePass.colsAfter,
@@ -1014,7 +1603,27 @@ export function evaluateTimeline(
     sliceZipDelay: activeSliceZipDelay,
     passActive: !isFinished,
     stageLabel,
-    knife: knifePose,
+    knife: {
+      x: k.x,
+      y: k.y,
+      z: k.z,
+      rotY: k.rotY,
+      pitch: k.pitch,
+      roll: k.roll,
+      yawDrift: k.yawDrift,
+      drawOffset: k.drawOffset,
+      pivotZ: k.pivotZ,
+      impactEnergy: k.impactEnergy,
+      deform: {
+        wristBend,
+        indexPress,
+        forearmLag,
+        gripTension,
+        flickFlash,
+      },
+      visible: k.visible,
+    },
+    leftHand,
     camera,
   };
 }

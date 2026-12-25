@@ -199,11 +199,12 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         }
       }
 
-      // Stereo pan tracks exact blade position tau (100% visually locked even with intra-pass accelerando)
+      // Stereo pan tracks exact spatial blade position (respecting bidirectional sweepDir!)
+      const spatialFrac = pass.sweepDir >= 0 ? frac : 1 - frac;
       const pan =
         pass.axis === 'vertical'
-          ? (frac - 0.5) * 1.18
-          : (frac - 0.5) * 0.40 + (i % 2 === 0 ? -1 : 1) * 0.13;
+          ? (spatialFrac - 0.5) * 1.18
+          : (0.5 - spatialFrac) * 0.55 + (i % 2 === 0 ? -1 : 1) * 0.11;
 
       events.push({
         type: 'strike',

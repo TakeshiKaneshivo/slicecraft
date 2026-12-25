@@ -45,6 +45,9 @@ export default function App() {
     material: 'chocolate',
     handStyle: 'bare-chef',
     motionStyle: 'draw-slice',
+    humanizeLevel: 'vivid',
+    turnMode: 'board-turn',
+    enableLeftHand: true,
     aspectRatio: '1:1',
     soundStyle: 'bamboo',
   });
@@ -168,6 +171,9 @@ export default function App() {
           rendererRef.current.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
         }
       },
+      animConfig.humanizeLevel,
+      animConfig.turnMode,
+      animConfig.enableLeftHand,
     );
     const dims = getPreviewDimensions(animConfig.aspectRatio);
     sceneRenderer.resize(dims.width, dims.height, animConfig.aspectRatio);
@@ -258,11 +264,15 @@ export default function App() {
     setStageLabel(st.stageLabel);
   }, [animConfig.aspectRatio, schedule]);
 
-  // Update shader material style
+  // Update shader material style & AI macro PBR detail map
   useEffect(() => {
     const r = rendererRef.current;
     if (!r) return;
-    r.setMaterialStyle(animConfig.material);
+    void r.setMaterialStyle(animConfig.material).then(() => {
+      if (!isExportingRef.current) {
+        r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
+      }
+    });
     if (!isExportingRef.current) {
       r.renderFrame(schedule, timeRef.current, 1, 60);
     }
@@ -290,15 +300,24 @@ export default function App() {
     });
   }, [animConfig.handStyle]);
 
-  // Update 5 real-human cutting schools
+  // Update 5 real-human cutting schools & humanize micro-behavior controls
   useEffect(() => {
     const r = rendererRef.current;
     if (!r) return;
     r.setMotionStyle(animConfig.motionStyle);
+    r.setHumanizeLevel(animConfig.humanizeLevel);
+    r.setTurnMode(animConfig.turnMode);
+    r.setEnableLeftHand(animConfig.enableLeftHand);
     if (!isExportingRef.current) {
       r.renderFrame(schedule, timeRef.current, 1, 60);
     }
-  }, [animConfig.motionStyle, schedule]);
+  }, [
+    animConfig.motionStyle,
+    animConfig.humanizeLevel,
+    animConfig.turnMode,
+    animConfig.enableLeftHand,
+    schedule,
+  ]);
 
   // Rebuild pyramid when maxGrid changes
   useEffect(() => {
@@ -448,10 +467,26 @@ export default function App() {
         const st = r.renderFrame(schedule, t, 1, 60);
         setStageLabel(st.stageLabel);
       } else {
-        setStageLabel(evaluateTimeline(schedule, t, animConfig.motionStyle).stageLabel);
+        setStageLabel(
+          evaluateTimeline(schedule, t, {
+            motionStyle: animConfig.motionStyle,
+            materialStyle: animConfig.material,
+            humanizeLevel: animConfig.humanizeLevel,
+            turnMode: animConfig.turnMode,
+            enableLeftHand: animConfig.enableLeftHand && animConfig.handStyle !== 'real-knife',
+          }).stageLabel,
+        );
       }
     },
-    [schedule, animConfig.motionStyle],
+    [
+      schedule,
+      animConfig.motionStyle,
+      animConfig.material,
+      animConfig.humanizeLevel,
+      animConfig.turnMode,
+      animConfig.enableLeftHand,
+      animConfig.handStyle,
+    ],
   );
 
   const handleRestart = useCallback(() => {

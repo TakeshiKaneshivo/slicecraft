@@ -26,6 +26,9 @@ export type KnifeMotionStyle =
   | 'press-cut'
   | 'chef-tap'
   | 'score-glide';
+export type HumanizeLevel = 'vivid' | 'subtle' | 'off';
+export type TurnMode = 'board-turn' | 'wrist-turn';
+export type InterludeType = 'flick' | 'inspect' | 'regrip' | 'sweep';
 export type SoundStyle =
   | 'bamboo'
   | 'crystal'
@@ -57,6 +60,9 @@ export interface AnimationConfig {
   material: MaterialStyle;
   handStyle: HandStyle;
   motionStyle: KnifeMotionStyle;
+  humanizeLevel: HumanizeLevel;
+  turnMode: TurnMode;
+  enableLeftHand: boolean;
   aspectRatio: AspectRatio;
   soundStyle: SoundStyle;
 }
@@ -78,6 +84,10 @@ export interface CutPass {
   colsAfter: number;
   rowsAfter: number;
   numCuts: number;
+  /** Sweep traversal direction along cut array: +1 = low->high, -1 = high->low (bidirectional alternation) */
+  sweepDir: 1 | -1;
+  /** Interlude micro-gesture performed during the transition gap immediately after this pass */
+  interludeType: InterludeType;
   /** Time when knife finishes arriving / starts pass */
   startTime: number;
   /** Time of the first blade strike */
@@ -116,6 +126,10 @@ export interface TimelineState {
   activePassIndex: number;
   isFinished: boolean;
   axis: 'vertical' | 'horizontal';
+  sweepDir: 1 | -1;
+  zipDir: 1 | -1;
+  /** World-space Y rotation of the 3D pixel slab (0 upright, -PI/2 rotated 90° CW during board-turn horizontal passes) */
+  boardRotY: number;
   colsBefore: number;
   rowsBefore: number;
   colsAfter: number;
@@ -150,7 +164,26 @@ export interface TimelineState {
     pivotZ: number;
     /** Instantaneous strike impact energy [0..1] for micro-juice */
     impactEnergy: number;
+    /** GPU 4-zone soft anatomical deformation parameters (all 0 when humanizeLevel='off' or real-knife) */
+    deform: {
+      wristBend: number;
+      indexPress: number;
+      forearmLag: number;
+      gripTension: number;
+      flickFlash: number;
+    };
     /** Visibility opacity / exit multiplier */
+    visible: boolean;
+  };
+  /** Optional left stabilizing hand (cat-claw grip, safe blade retreat, and 90° board-turn assist) */
+  leftHand: {
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    pinch: number;
+    wristBend: number;
+    opacity: number;
     visible: boolean;
   };
   /** Subtle organic tabletop camera float offsets */

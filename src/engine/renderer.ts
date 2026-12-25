@@ -2,11 +2,16 @@ import * as THREE from 'three';
 import {
   createHandAssetTextures,
   createHandShadowBounds,
+  createLeftHandAssetTextures,
+  createLeftHandShadowBounds,
 } from './handAssets';
 import {
+  createHelperHandRig,
   createPhotorealHandRig,
+  type HelperLeftHandRig,
   type PhotorealHandRig,
 } from './handKnifeRig';
+import { createMaterialDetailTexture, getMaterialDetailMeta } from './materialAssets';
 import {
   createSharedSlabUniforms,
   createSlabSideMaterial,
@@ -23,10 +28,16 @@ import {
   type PresetTableStyle,
 } from './tableAssets';
 import { createTableMaterial, type TableUniforms } from './tableShader';
-import { evaluateTimeline, SLAB_HEIGHT, SLAB_SIZE } from './timeline';
+import {
+  evaluateTimeline,
+  SLAB_HEIGHT,
+  SLAB_SIZE,
+  type EvaluateTimelineOptions,
+} from './timeline';
 import type {
   AspectRatio,
   HandStyle,
+  HumanizeLevel,
   ImagePyramid,
   KnifeMotionStyle,
   MaterialStyle,
@@ -34,6 +45,7 @@ import type {
   TableStyle,
   TimelineSchedule,
   TimelineState,
+  TurnMode,
 } from './types';
 
 // Halton sequence (bases 2, 3) for crisp sub-pixel SSAA jitter during multi-sample accumulation
@@ -81,7 +93,6 @@ vec3 linearToSrgb(vec3 c) {
 
 void main() {
   vec3 linearCol = texture2D(uAccum, vUv).rgb;
-  // Subtle ACES-inspired highlight rolloff to prevent blown-out metallic whites
   linearCol = linearCol / (vec3(1.0) + linearCol * 0.12);
   vec3 srgb = clamp(linearToSrgb(linearCol), 0.0, 1.0);
   gl_FragColor = vec4(srgb, 1.0);
@@ -94,11 +105,14 @@ export class SliceSceneRenderer {
   readonly camera: THREE.PerspectiveCamera;
 
   private readonly lightDir = new THREE.Vector3(-0.46, 0.80, -0.38).normalize();
+  private readonly slabGroup: THREE.Group;
   private readonly slabUniforms: SlabUniforms;
   private readonly tableUniforms: TableUniforms;
   private readonly tablePlaceholderTex: THREE.DataTexture;
   private readonly handShadowPlaceholderTex: THREE.DataTexture;
+  private readonly matDetailPlaceholderTex: THREE.DataTexture;
   private readonly handRig: PhotorealHandRig;
+  private readonly leftHandRig: HelperLeftHandRig;
 
   private activePresetTableTex: THREE.Texture | null = null;
   private customTableAsset: CustomTableAsset | null = null;
@@ -108,12 +122,23 @@ export class SliceSceneRenderer {
 
   private activeHandColorTex: THREE.Texture | null = null;
   private activeHandShadowTex: THREE.Texture | null = null;
+  private activeLeftHandColorTex: THREE.Texture | null = null;
+  private activeLeftHandShadowTex: THREE.Texture | null = null;
+  private handStyle: HandStyle = 'bare-chef';
   private handLoadVersion = 0;
   private pendingHandPromise: Promise<void> | null = null;
+
+  private materialStyle: MaterialStyle = 'chocolate';
+  private activeMatDetailTex: THREE.Texture | null = null;
+  private matLoadVersion = 0;
+  private pendingMatPromise: Promise<void> | null = null;
 
   private onAssetReady?: () => void;
 
   private motionStyle: KnifeMotionStyle = 'draw-slice';
+  private humanizeLevel: HumanizeLevel = 'vivid';
+  private turnMode: TurnMode = 'board-turn';
+  private enableLeftHand = true;
   private pyramid: ImagePyramid;
   private aspectRatio: AspectRatio = '1:1';
   private width = 720;
@@ -138,11 +163,19 @@ export class SliceSceneRenderer {
     handStyle: HandStyle = 'bare-chef',
     motionStyle: KnifeMotionStyle = 'draw-slice',
     onAssetReady?: () => void,
+    humanizeLevel: HumanizeLevel = 'vivid',
+    turnMode: TurnMode = 'board-turn',
+    enableLeftHand = true,
   ) {
     this.pyramid = initialPyramid;
+    this.materialStyle = materialStyle;
     this.aspectRatio = aspectRatio;
     this.tableStyle = tableStyle;
+    this.handStyle = handStyle;
     this.motionStyle = motionStyle;
+    this.humanizeLevel = humanizeLevel;
+    this.turnMode = turnMode;
+    this.enableLeftHand = enableLeftHand;
     this.onAssetReady = onAssetReady;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -171,6 +204,15 @@ export class SliceSceneRenderer {
     );
     this.handShadowPlaceholderTex.needsUpdate = true;
 
+    // Exact 128/255 mid-gray placeholder so (tex.r - 0.5) = 0 while async material map loads
+    this.matDetailPlaceholderTex = new THREE.DataTexture(
+      new Uint8Array([128, 128, 128, 255]),
+      1,
+      1,
+      THREE.RGBAFormat,
+    );
+    this.matDetailPlaceholderTex.needsUpdate = true;
+
     const fallbackTex =
       initialPyramid.textures.get('1x1') ?? initialPyramid.textures.values().next().value!;
     this.slabUniforms = createSharedSlabUniforms(
@@ -179,20 +221,14 @@ export class SliceSceneRenderer {
       materialStyle,
       this.handShadowPlaceholderTex,
       createHandShadowBounds(),
+      createLeftHandShadowBounds(),
+      this.matDetailPlaceholderTex,
     );
 
-    // 1. Photorealistic PBR Tabletop
+    // 1. Photorealistic PBR Tabletop (shares slab shadow & board-rotation uniforms)
     const tableGeom = new THREE.PlaneGeometry(30, 30);
     tableGeom.rotateX(-Math.PI / 2);
-    const tableBuilt = createTableMaterial(
-      this.slabUniforms.uLightDir,
-      this.slabUniforms.uKnifePos,
-      this.slabUniforms.uKnifeRotY,
-      this.slabUniforms.uKnifeVisible,
-      this.slabUniforms.uHandShadowMap,
-      this.slabUniforms.uUseHandShadow,
-      this.slabUniforms.uHandBounds,
-    );
+    const tableBuilt = createTableMaterial(this.slabUniforms);
     this.tableUniforms = tableBuilt.uniforms;
     this.tablePlaceholderTex = tableBuilt.placeholderTex;
     const tableMesh = new THREE.Mesh(tableGeom, tableBuilt.material);
@@ -200,13 +236,13 @@ export class SliceSceneRenderer {
     this.scene.add(tableMesh);
 
     // 2. 3D Slab (Top bevel plane + 4 subdivided side thickness walls)
-    const slabGroup = new THREE.Group();
+    this.slabGroup = new THREE.Group();
 
     const topGeom = new THREE.PlaneGeometry(SLAB_SIZE, SLAB_SIZE);
     topGeom.rotateX(-Math.PI / 2);
     const topMesh = new THREE.Mesh(topGeom, createSlabTopMaterial(this.slabUniforms));
     topMesh.position.y = SLAB_HEIGHT;
-    slabGroup.add(topMesh);
+    this.slabGroup.add(topMesh);
 
     const half = SLAB_SIZE / 2;
     const makeWall = (
@@ -218,7 +254,7 @@ export class SliceSceneRenderer {
       const mesh = new THREE.Mesh(geom, createSlabSideMaterial(this.slabUniforms, sideType));
       mesh.position.set(...pos);
       mesh.rotation.y = rotY;
-      slabGroup.add(mesh);
+      this.slabGroup.add(mesh);
     };
 
     makeWall(0, [0, SLAB_HEIGHT / 2, half], 0);
@@ -226,9 +262,13 @@ export class SliceSceneRenderer {
     makeWall(2, [0, SLAB_HEIGHT / 2, -half], Math.PI);
     makeWall(3, [-half, SLAB_HEIGHT / 2, 0], -Math.PI / 2);
 
-    this.scene.add(slabGroup);
+    this.scene.add(this.slabGroup);
 
-    // 3. Photorealistic 2.5D Real Hand + Japanese Chef Knife Rig
+    // 3. Photorealistic Dual-Hand 2.5D Rigs (Left cat-claw helper + Right GPU-skinned knife hand)
+    this.leftHandRig = createHelperHandRig(this.slabUniforms.uLightDir);
+    this.leftHandRig.group.visible = false;
+    this.scene.add(this.leftHandRig.group);
+
     this.handRig = createPhotorealHandRig(this.slabUniforms.uLightDir);
     this.scene.add(this.handRig.pivotGroup);
 
@@ -262,43 +302,124 @@ export class SliceSceneRenderer {
     this.resize(this.width, this.height, aspectRatio);
     void this.setTableStyle(tableStyle);
     void this.setHandStyle(handStyle);
+    void this.setMaterialStyle(materialStyle);
+  }
+
+  private getEvalOptions(): EvaluateTimelineOptions {
+    return {
+      motionStyle: this.motionStyle,
+      materialStyle: this.materialStyle,
+      humanizeLevel: this.humanizeLevel,
+      turnMode: this.turnMode,
+      enableLeftHand: this.enableLeftHand && this.handStyle !== 'real-knife',
+    };
   }
 
   setPyramid(pyramid: ImagePyramid): void {
     this.pyramid = pyramid;
   }
 
-  setMaterialStyle(style: MaterialStyle): void {
+  setMaterialStyle(style: MaterialStyle): Promise<void> {
+    this.materialStyle = style;
+    const version = ++this.matLoadVersion;
+    const meta = getMaterialDetailMeta(style);
+
     this.slabUniforms.uMaterialIndex.value = getMaterialStyleIndex(style);
+    this.slabUniforms.uMatDetailParams.value.set(
+      meta.tilingScale,
+      meta.normalStrength,
+      meta.albedoStrength,
+      meta.lockOrientation,
+    );
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const p = createMaterialDetailTexture(style, maxAniso)
+      .then(({ texture }) => {
+        if (this.disposed || version !== this.matLoadVersion) {
+          texture.dispose();
+          return;
+        }
+        const prev = this.activeMatDetailTex;
+        this.activeMatDetailTex = texture;
+        this.slabUniforms.uMatDetailMap.value = texture;
+        this.slabUniforms.uHasMatDetailMap.value = 1;
+        prev?.dispose();
+        this.onAssetReady?.();
+      })
+      .catch(() => {
+        // Retain graceful procedural fallback if texture load fails
+      });
+
+    this.pendingMatPromise = p;
+    return p;
   }
 
   setMotionStyle(style: KnifeMotionStyle): void {
     this.motionStyle = style;
   }
 
+  setHumanizeLevel(level: HumanizeLevel): void {
+    this.humanizeLevel = level;
+  }
+
+  setTurnMode(mode: TurnMode): void {
+    this.turnMode = mode;
+  }
+
+  setEnableLeftHand(enabled: boolean): void {
+    this.enableLeftHand = enabled;
+  }
+
   setHandStyle(style: HandStyle): Promise<void> {
+    this.handStyle = style;
     const version = ++this.handLoadVersion;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
 
-    const p = createHandAssetTextures(style, maxAniso)
-      .then(({ colorTex, shadowTex }) => {
+    const p = Promise.all([
+      createHandAssetTextures(style, maxAniso),
+      createLeftHandAssetTextures(style, maxAniso),
+    ])
+      .then(([rightRes, leftRes]) => {
         if (this.disposed || version !== this.handLoadVersion) {
-          colorTex.dispose();
-          shadowTex.dispose();
+          rightRes.colorTex.dispose();
+          rightRes.shadowTex.dispose();
+          leftRes?.colorTex.dispose();
+          leftRes?.shadowTex.dispose();
           return;
         }
+
         const prevColor = this.activeHandColorTex;
         const prevShadow = this.activeHandShadowTex;
-        this.activeHandColorTex = colorTex;
-        this.activeHandShadowTex = shadowTex;
+        this.activeHandColorTex = rightRes.colorTex;
+        this.activeHandShadowTex = rightRes.shadowTex;
 
-        this.handRig.uniforms.uHandMap.value = colorTex;
+        this.handRig.uniforms.uHandMap.value = rightRes.colorTex;
         this.handRig.uniforms.uHasHandMap.value = 1;
-        this.slabUniforms.uHandShadowMap.value = shadowTex;
+        this.slabUniforms.uHandShadowMap.value = rightRes.shadowTex;
         this.slabUniforms.uUseHandShadow.value = 1;
+
+        const prevLeftColor = this.activeLeftHandColorTex;
+        const prevLeftShadow = this.activeLeftHandShadowTex;
+        if (leftRes) {
+          this.activeLeftHandColorTex = leftRes.colorTex;
+          this.activeLeftHandShadowTex = leftRes.shadowTex;
+          this.leftHandRig.uniforms.uHandMap.value = leftRes.colorTex;
+          this.leftHandRig.uniforms.uHasHandMap.value = 1;
+          this.slabUniforms.uLeftHandShadowMap.value = leftRes.shadowTex;
+          this.slabUniforms.uUseLeftHandShadow.value = 1;
+        } else {
+          this.activeLeftHandColorTex = null;
+          this.activeLeftHandShadowTex = null;
+          this.leftHandRig.uniforms.uHandMap.value = this.leftHandRig.placeholderTex;
+          this.leftHandRig.uniforms.uHasHandMap.value = 0;
+          this.slabUniforms.uLeftHandShadowMap.value = this.handShadowPlaceholderTex;
+          this.slabUniforms.uUseLeftHandShadow.value = 0;
+        }
 
         prevColor?.dispose();
         prevShadow?.dispose();
+        prevLeftColor?.dispose();
+        prevLeftShadow?.dispose();
         this.onAssetReady?.();
       })
       .catch(() => {
@@ -388,6 +509,7 @@ export class SliceSceneRenderer {
     await Promise.all([
       this.pendingTablePromise ?? Promise.resolve(),
       this.pendingHandPromise ?? Promise.resolve(),
+      this.pendingMatPromise ?? Promise.resolve(),
     ]);
   }
 
@@ -439,6 +561,9 @@ export class SliceSceneRenderer {
     this.slabUniforms.uGridBefore.value.set(state.colsBefore, state.rowsBefore);
     this.slabUniforms.uGridAfter.value.set(state.colsAfter, state.rowsAfter);
     this.slabUniforms.uAxis.value = state.axis === 'vertical' ? 0 : 1;
+    this.slabUniforms.uSweepDir.value = state.sweepDir;
+    this.slabUniforms.uZipDir.value = state.zipDir;
+    this.slabUniforms.uBoardRotY.value = state.boardRotY;
     this.slabUniforms.uTime.value = state.time;
     this.slabUniforms.uFirstCutTime.value = state.firstCutTime;
     this.slabUniforms.uCutInterval.value = state.cutInterval;
@@ -446,7 +571,10 @@ export class SliceSceneRenderer {
     this.slabUniforms.uSliceZipDelay.value = state.sliceZipDelay;
     this.slabUniforms.uPassActive.value = state.passActive ? 1 : 0;
 
-    // Dual-pivot 6-DOF transform supporting both center-draw and tip-fulcrum rock-chop!
+    // Rotate 3D slab group smoothly during 90° board-turn transitions!
+    this.slabGroup.rotation.y = state.boardRotY;
+
+    // Dual-pivot 6-DOF transform + GPU 4-zone soft anatomical deformation
     const totalRotY = state.knife.rotY + state.knife.yawDrift;
     const sinY = Math.sin(totalRotY);
     const cosY = Math.cos(totalRotY);
@@ -460,12 +588,23 @@ export class SliceSceneRenderer {
     this.handRig.pivotGroup.rotation.set(state.knife.pitch, totalRotY, state.knife.roll, 'YXZ');
     this.handRig.offsetGroup.position.set(0, 0, -state.knife.pivotZ);
 
+    const isKnifeOnly = this.handStyle === 'real-knife';
+    const wristBend = isKnifeOnly ? 0 : state.knife.deform.wristBend;
+    const forearmLag = isKnifeOnly ? 0 : state.knife.deform.forearmLag;
+    const indexPress = isKnifeOnly ? 0 : state.knife.deform.indexPress;
+    const gripTension = isKnifeOnly ? 0 : state.knife.deform.gripTension;
+
     const liftHeight = Math.max(0, state.knife.y - SLAB_HEIGHT) + Math.max(0, -state.knife.pitch) * 0.9;
     this.handRig.uniforms.uLiftHeight.value = liftHeight;
     this.handRig.uniforms.uPitch.value = state.knife.pitch;
     this.handRig.uniforms.uRoll.value = state.knife.roll;
+    this.handRig.uniforms.uWristBend.value = wristBend;
+    this.handRig.uniforms.uForearmLag.value = forearmLag;
+    this.handRig.uniforms.uIndexPress.value = indexPress;
+    this.handRig.uniforms.uGripTension.value = gripTension;
+    this.handRig.uniforms.uFlickFlash.value = state.knife.deform.flickFlash;
 
-    // Sync world knife/hand center & effective elevation into shadow projection shader
+    // Sync world knife/hand center & bent arm parameters into shared shadow shaders
     const centerWorldX = state.knife.x + sinY * state.knife.drawOffset;
     const centerWorldZ = state.knife.z + cosY * state.knife.drawOffset;
     const effectiveShadowY = state.knife.y + Math.max(0, -state.knife.pitch) * 1.15;
@@ -473,9 +612,30 @@ export class SliceSceneRenderer {
     this.slabUniforms.uKnifePos.value.set(centerWorldX, effectiveShadowY, centerWorldZ);
     this.slabUniforms.uKnifeRotY.value = totalRotY;
     this.slabUniforms.uKnifeVisible.value = state.knife.visible ? 1 : 0;
+    this.slabUniforms.uWristBend.value = wristBend;
+    this.slabUniforms.uForearmLag.value = forearmLag;
 
-    // Camera framing: 1:1 slightly wider so gripping hand & knuckles frame naturally; 9:16 full portrait
-    const baseDist = this.aspectRatio === '9:16' ? 17.6 : 11.25;
+    // Left stabilizing hand rig & synchronized shadow
+    const lh = state.leftHand;
+    const hasLeftTex = this.leftHandRig.uniforms.uHasHandMap.value > 0.5;
+    const showLeft = !isKnifeOnly && this.enableLeftHand && lh.visible && lh.opacity > 0.01 && hasLeftTex;
+    this.leftHandRig.group.visible = showLeft;
+    if (showLeft) {
+      this.leftHandRig.group.position.set(lh.x, lh.y, lh.z);
+      this.leftHandRig.group.rotation.set(0, lh.rotY, 0);
+      this.leftHandRig.uniforms.uLiftHeight.value = Math.max(0, lh.y - SLAB_HEIGHT);
+      this.leftHandRig.uniforms.uOpacity.value = lh.opacity;
+      this.leftHandRig.uniforms.uPinch.value = lh.pinch;
+      this.leftHandRig.uniforms.uWristBend.value = lh.wristBend;
+      this.slabUniforms.uLeftHandPos.value.set(lh.x, lh.y, lh.z);
+      this.slabUniforms.uLeftHandRotY.value = lh.rotY;
+      this.slabUniforms.uLeftHandVisible.value = lh.opacity;
+    } else {
+      this.slabUniforms.uLeftHandVisible.value = 0;
+    }
+
+    // Camera framing: 1:1 frames both hands & slab naturally; 9:16 full portrait
+    const baseDist = this.aspectRatio === '9:16' ? 17.6 : 11.45;
     const dist = baseDist / state.camera.zoomScale;
 
     const camX = -0.032 * dist + state.camera.offsetX;
@@ -507,11 +667,12 @@ export class SliceSceneRenderer {
     samples: MotionBlurSamples = 1,
     fps = 60,
   ): TimelineState {
+    const evalOpts = this.getEvalOptions();
     if (this.disposed || !this.sceneRT || !this.accumRT) {
-      return evaluateTimeline(schedule, t, this.motionStyle);
+      return evaluateTimeline(schedule, t, evalOpts);
     }
 
-    const centerState = evaluateTimeline(schedule, t, this.motionStyle);
+    const centerState = evaluateTimeline(schedule, t, evalOpts);
 
     if (samples <= 1) {
       this.applyState(centerState, [0, 0]);
@@ -536,7 +697,7 @@ export class SliceSceneRenderer {
     for (let k = 0; k < samples; k++) {
       const frac = (k + 0.5) / samples - 0.5;
       const sampleT = Math.max(0, Math.min(schedule.duration, t + frac * shutterDuration));
-      const sampleState = evaluateTimeline(schedule, sampleT, this.motionStyle);
+      const sampleState = evaluateTimeline(schedule, sampleT, evalOpts);
       const jitter = HALTON_2_3[k % HALTON_2_3.length];
 
       this.applyState(sampleState, jitter);
@@ -564,6 +725,7 @@ export class SliceSceneRenderer {
     this.disposed = true;
     this.tableLoadVersion++;
     this.handLoadVersion++;
+    this.matLoadVersion++;
     this.sceneRT?.dispose();
     this.accumRT?.dispose();
     this.activePresetTableTex?.dispose();
@@ -571,12 +733,21 @@ export class SliceSceneRenderer {
     this.tablePlaceholderTex.dispose();
     this.activeHandColorTex?.dispose();
     this.activeHandShadowTex?.dispose();
+    this.activeLeftHandColorTex?.dispose();
+    this.activeLeftHandShadowTex?.dispose();
     this.handShadowPlaceholderTex.dispose();
+    this.activeMatDetailTex?.dispose();
+    this.matDetailPlaceholderTex.dispose();
     this.handRig.dispose();
+    this.leftHandRig.dispose();
     this.accumMat.dispose();
     this.presentMat.dispose();
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj !== this.handRig.mesh) {
+      if (
+        obj instanceof THREE.Mesh &&
+        obj !== this.handRig.mesh &&
+        obj !== this.leftHandRig.mesh
+      ) {
         obj.geometry.dispose();
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {

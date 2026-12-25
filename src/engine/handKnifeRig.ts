@@ -4,19 +4,75 @@ import {
   HAND_RIG_LENGTH,
   HAND_RIG_WIDTH,
   HAND_RIG_Z_MIN,
+  LEFT_HAND_CENTER_X,
+  LEFT_HAND_CENTER_Z,
+  LEFT_HAND_RIG_LENGTH,
+  LEFT_HAND_RIG_WIDTH,
 } from './handAssets';
 
 const HAND_RIG_VERTEX = /* glsl */ `
+uniform float uWristBend;
+uniform float uForearmLag;
+uniform float uIndexPress;
+uniform float uGripTension;
+
 varying vec2 vImgUv;
 varying vec3 vWorldNormal;
 varying vec3 vWorldPos;
+varying float vPressGlow;
 
 void main() {
   // PlaneGeometry rotated -PI/2 around X: uv.y = 1 at -Z (blade tip), uv.y = 0 at +Z (forearm sleeve)
-  vImgUv = vec2(uv.x, 1.0 - uv.y);
-  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec2 imgUv = vec2(uv.x, 1.0 - uv.y);
+  vImgUv = imgUv;
+
+  vec3 p = position;
+  float u = imgUv.x;
+  float v = imgUv.y;
+
+  // --- ZONE 1: Index finger pressing downward & inward onto steel blade spine ---
+  // Strictly zero weight on the blade spine (u <= 0.502) so cutting edge remains 100% locked!
+  float idxMask = smoothstep(0.30, 0.36, v) * (1.0 - smoothstep(0.45, 0.51, v))
+                * smoothstep(0.502, 0.538, u) * (1.0 - smoothstep(0.63, 0.70, u));
+  p.x -= idxMask * uIndexPress * 0.11;
+  p.z += idxMask * uIndexPress * 0.045;
+  p.y += idxMask * uIndexPress * 0.135;
+  vPressGlow = idxMask * uIndexPress;
+
+  // --- ZONE 2: Subtle knuckle & hand-dorsum volume arch under grip force ---
+  float palmMask = smoothstep(0.41, 0.49, v) * (1.0 - smoothstep(0.59, 0.66, v))
+                 * smoothstep(0.42, 0.49, u) * (1.0 - smoothstep(0.67, 0.73, u));
+  p.y += palmMask * uGripTension * 0.055;
+
+  // --- ZONE 3 & 4: Anatomical Wrist Hinge (protects rigid wooden handle at u < 0.52) + Sleeve Inertia Lag ---
+  float pastHandle = smoothstep(0.65, 0.72, v);
+  float rightOfHandle = smoothstep(0.52, 0.57, u);
+  float wristMask = smoothstep(0.54, 0.68, v) * max(pastHandle, rightOfHandle);
+  float sleeveMask = smoothstep(0.66, 0.94, v);
+  float bendAng = uWristBend * wristMask + uForearmLag * sleeveMask;
+
+  vec3 n = normal;
+  if (abs(bendAng) > 0.0001) {
+    vec2 pivot = vec2(0.54, 3.71);
+    vec2 rel = p.xz - pivot;
+    float ca = cos(bendAng);
+    float sa = sin(bendAng);
+    p.x = pivot.x + rel.x * ca + rel.y * sa;
+    p.z = pivot.y - rel.x * sa + rel.y * ca;
+    // Subtle dark cotton cuff ripple during inertial follow-through
+    p.y += sleeveMask * sin(uForearmLag * 4.2 + u * 7.5) * 0.036;
+
+    // Rotate vertex normal consistently with wrist/forearm bend
+    vec2 nr = vec2(n.x * ca + n.z * sa, -n.x * sa + n.z * ca);
+    n = normalize(vec3(nr.x, n.y, nr.y));
+  }
+
+  // Slight normal tilt on index knuckle when actively pressing the spine
+  n = normalize(n + vec3(-idxMask * uIndexPress * 0.28, 0.0, 0.0));
+
+  vec4 wp = modelMatrix * vec4(p, 1.0);
   vWorldPos = wp.xyz;
-  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  vWorldNormal = normalize(mat3(modelMatrix) * n);
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -30,10 +86,12 @@ uniform vec3 uLightDir;
 uniform float uLiftHeight;
 uniform float uPitch;
 uniform float uRoll;
+uniform float uFlickFlash;
 
 varying vec2 vImgUv;
 varying vec3 vWorldNormal;
 varying vec3 vWorldPos;
+varying float vPressGlow;
 
 vec3 srgbToLinear(vec3 c) {
   return pow(max(c, vec3(0.0)), vec3(2.2));
@@ -55,18 +113,108 @@ void main() {
 
   float NdotL = clamp(dot(N, L), 0.25, 1.0);
   float lightMod = 0.88 + 0.16 * NdotL + 0.045 * clamp(uLiftHeight, 0.0, 1.2);
-  // Subtle directional top-left sheen modulation from wrist roll & pitch rock
-  float angleMod = 1.0 + clamp(uPitch * 0.10 - uRoll * 0.12, -0.07, 0.08);
+  float angleMod = 1.0 + clamp(uPitch * 0.10 - uRoll * 0.14, -0.08, 0.09);
   col *= lightMod * angleMod;
 
-  // Dynamic brushed-steel glint travelling along the narrow steel blade spine when rocking/drawing
-  float bladeBand = (1.0 - smoothstep(0.010, 0.026, abs(vImgUv.x - 0.5)))
-                  * smoothstep(0.06, 0.10, vImgUv.y)
-                  * (1.0 - smoothstep(0.38, 0.45, vImgUv.y));
-  float bladeGlint = pow(max(dot(N, H), 0.0), 38.0) * 0.34 * bladeBand;
-  col += vec3(1.0, 0.98, 0.94) * bladeGlint;
+  // Tactile knuckle tension sheen when index finger presses onto blade spine
+  col += vec3(0.055, 0.045, 0.038) * vPressGlow;
+
+  // Dynamic brushed-steel glint travelling along the narrow steel blade spine & flat when flicking/rolling
+  float bladeBand = (1.0 - smoothstep(0.009, 0.026, abs(vImgUv.x - 0.5)))
+                  * smoothstep(0.055, 0.095, vImgUv.y)
+                  * (1.0 - smoothstep(0.38, 0.44, vImgUv.y));
+  float glintPos = 0.22 + uRoll * 0.44 + uPitch * 0.26;
+  float sweptGlint = exp(-pow((vImgUv.y - glintPos) * 10.5, 2.0));
+  float baseGlint = pow(max(dot(N, H), 0.0), 36.0) * 0.34;
+  float flickGlint = sweptGlint * (0.28 + 1.05 * clamp(uFlickFlash, 0.0, 1.0));
+  col += vec3(1.0, 0.98, 0.94) * (baseGlint + flickGlint) * bladeBand;
 
   gl_FragColor = vec4(max(col, vec3(0.0)), raw.a);
+}
+`;
+
+const LEFT_HAND_VERTEX = /* glsl */ `
+uniform float uPinch;
+uniform float uWristBend;
+
+varying vec2 vImgUv;
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
+
+void main() {
+  vec2 imgUv = vec2(uv.x, 1.0 - uv.y);
+  vImgUv = imgUv;
+
+  vec3 p = position;
+  float v = imgUv.y;
+
+  // Subtle cat-claw fingertip tuck & knuckle arch when pressing/steadying the slab
+  float fingerMask = smoothstep(0.32, 0.40, v) * (1.0 - smoothstep(0.49, 0.56, v));
+  float knuckleMask = smoothstep(0.44, 0.54, v) * (1.0 - smoothstep(0.62, 0.70, v));
+  p.z += fingerMask * uPinch * 0.085;
+  p.y -= fingerMask * uPinch * 0.035;
+  p.y += knuckleMask * uPinch * 0.065;
+
+  // Gentle organic wrist sway along forearm sleeve (v > 0.64)
+  float sleeveMask = smoothstep(0.62, 0.94, v);
+  float ang = uWristBend * sleeveMask;
+  vec3 n = normal;
+  if (abs(ang) > 0.0001) {
+    vec2 pivot = vec2(0.0, 1.45);
+    vec2 rel = p.xz - pivot;
+    float ca = cos(ang);
+    float sa = sin(ang);
+    p.x = pivot.x + rel.x * ca + rel.y * sa;
+    p.z = pivot.y - rel.x * sa + rel.y * ca;
+    vec2 nr = vec2(n.x * ca + n.z * sa, -n.x * sa + n.z * ca);
+    n = normalize(vec3(nr.x, n.y, nr.y));
+  }
+
+  vec4 wp = modelMatrix * vec4(p, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(modelMatrix) * n);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const LEFT_HAND_FRAGMENT = /* glsl */ `
+precision highp float;
+
+uniform sampler2D uHandMap;
+uniform float uHasHandMap;
+uniform vec3 uLightDir;
+uniform float uLiftHeight;
+uniform float uOpacity;
+
+varying vec2 vImgUv;
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
+
+vec3 srgbToLinear(vec3 c) {
+  return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+void main() {
+  if (uHasHandMap < 0.5 || uOpacity < 0.005) discard;
+
+  vec4 raw = texture2D(uHandMap, vImgUv);
+  if (raw.a < 0.015) discard;
+
+  vec3 col = srgbToLinear(raw.rgb);
+  // Warm studio contrast & color balance matching the foreground right hand/glove
+  col = pow(max(col, vec3(0.0)), vec3(1.12)) * vec3(1.07, 1.00, 0.92);
+
+  vec3 N = normalize(vWorldNormal);
+  vec3 L = normalize(uLightDir);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 H = normalize(L + V);
+  float NdotL = clamp(dot(N, L), 0.28, 1.0);
+  float lightMod = 0.88 + 0.17 * NdotL + 0.04 * clamp(uLiftHeight, 0.0, 1.0);
+  // Subtle studio knuckle sheen (lifts black nitrile glove wrinkles & skin highlights naturally)
+  float sheen = pow(max(dot(N, H), 0.0), 26.0) * 0.075;
+  col = col * lightMod + vec3(1.0, 0.97, 0.93) * sheen;
+
+  gl_FragColor = vec4(max(col, vec3(0.0)), raw.a * uOpacity);
 }
 `;
 
@@ -82,15 +230,37 @@ export interface PhotorealHandRig {
     uLiftHeight: THREE.IUniform<number>;
     uPitch: THREE.IUniform<number>;
     uRoll: THREE.IUniform<number>;
+    uWristBend: THREE.IUniform<number>;
+    uForearmLag: THREE.IUniform<number>;
+    uIndexPress: THREE.IUniform<number>;
+    uGripTension: THREE.IUniform<number>;
+    uFlickFlash: THREE.IUniform<number>;
+  };
+  placeholderTex: THREE.DataTexture;
+  dispose: () => void;
+}
+
+export interface HelperLeftHandRig {
+  group: THREE.Group;
+  mesh: THREE.Mesh;
+  uniforms: {
+    [uniform: string]: THREE.IUniform<unknown>;
+    uHandMap: THREE.IUniform<THREE.Texture>;
+    uHasHandMap: THREE.IUniform<number>;
+    uLightDir: THREE.IUniform<THREE.Vector3>;
+    uLiftHeight: THREE.IUniform<number>;
+    uOpacity: THREE.IUniform<number>;
+    uPinch: THREE.IUniform<number>;
+    uWristBend: THREE.IUniform<number>;
   };
   placeholderTex: THREE.DataTexture;
   dispose: () => void;
 }
 
 /**
- * Builds a 2.5D slightly sculpted subdivided plane rig for the photorealistic Nano Banana
- * hand + Japanese chef knife cutout, nested inside a dual pivot group so rock-chop can
- * physically pivot around the blade tip while draw-slice glides smoothly along the cut line.
+ * Builds a 2.5D GPU-skinned subdivided plane rig for the photorealistic right hand + Japanese chef
+ * knife cutout, supporting both dual-pivot rock-chop and 4-zone soft anatomical deformation
+ * (rigid blade, pressing index finger, wrist-hinged forearm, and inertial sleeve lag).
  */
 export function createPhotorealHandRig(
   sharedLightDir: THREE.IUniform<THREE.Vector3>,
@@ -98,35 +268,27 @@ export function createPhotorealHandRig(
   const placeholderTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
   placeholderTex.needsUpdate = true;
 
-  const geom = new THREE.PlaneGeometry(HAND_RIG_WIDTH, HAND_RIG_LENGTH, 20, 44);
+  const geom = new THREE.PlaneGeometry(HAND_RIG_WIDTH, HAND_RIG_LENGTH, 24, 48);
   geom.rotateX(-Math.PI / 2);
 
-  // Add subtle ergonomic 2.5D sculptural elevation:
-  // - Cutting edge & blade spine sit low (y ~ 0.04..0.14)
-  // - Hand back / knuckles arch gently up (y ~ 0.24..0.34)
-  // - Forearm sleeve tapers cleanly back toward y ~ 0.20
   const pos = geom.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const lx = pos.getX(i);
-    const rawZ = pos.getZ(i); // [-L/2, +L/2]
+    const rawZ = pos.getZ(i);
     const localZ = rawZ + HAND_RIG_CENTER_Z;
-    const v = (localZ - HAND_RIG_Z_MIN) / HAND_RIG_LENGTH; // 0 = top, 1 = bottom sleeve
+    const v = (localZ - HAND_RIG_Z_MIN) / HAND_RIG_LENGTH;
 
-    // Cross-sectional subtle dome over the hand/blade center
     const xNorm = lx / (HAND_RIG_WIDTH * 0.5);
     const archX = Math.max(0, 1.0 - xNorm * xNorm * 2.8);
 
     let elevY = 0.04;
     if (v < 0.40) {
-      // Blade region: rises gently from sharp tip to bolster spine
       const bt = Math.max(0, (v - 0.06) / 0.34);
       elevY = 0.03 + 0.13 * bt * archX;
     } else if (v < 0.72) {
-      // Knuckles & hand dorsum volume arch
       const ht = (v - 0.40) / 0.32;
       elevY = 0.16 + 0.16 * Math.sin(ht * Math.PI) * archX;
     } else {
-      // Wrist into dark charcoal sleeve cuff
       elevY = 0.18 * archX + 0.04;
     }
 
@@ -134,13 +296,18 @@ export function createPhotorealHandRig(
   }
   geom.computeVertexNormals();
 
-  const uniforms = {
+  const uniforms: PhotorealHandRig['uniforms'] = {
     uHandMap: { value: placeholderTex as THREE.Texture },
     uHasHandMap: { value: 0 },
     uLightDir: sharedLightDir,
     uLiftHeight: { value: 0 },
     uPitch: { value: 0 },
     uRoll: { value: 0 },
+    uWristBend: { value: 0 },
+    uForearmLag: { value: 0 },
+    uIndexPress: { value: 0 },
+    uGripTension: { value: 0 },
+    uFlickFlash: { value: 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -156,7 +323,6 @@ export function createPhotorealHandRig(
   const mesh = new THREE.Mesh(geom, mat);
   mesh.renderOrder = 10;
 
-  // Nested groups: pivotGroup rotates at (x, y, z) + pivotZ; offsetGroup shifts mesh by -pivotZ
   const offsetGroup = new THREE.Group();
   offsetGroup.add(mesh);
 
@@ -166,6 +332,84 @@ export function createPhotorealHandRig(
   return {
     pivotGroup,
     offsetGroup,
+    mesh,
+    uniforms,
+    placeholderTex,
+    dispose: () => {
+      geom.dispose();
+      mat.dispose();
+      placeholderTex.dispose();
+    },
+  };
+}
+
+/**
+ * Builds the matching 2.5D sculpted left stabilizing hand rig (cat-claw grip + board-turn helper)
+ * whose local origin sits directly on the curled fingertip contact centroid.
+ */
+export function createHelperHandRig(
+  sharedLightDir: THREE.IUniform<THREE.Vector3>,
+): HelperLeftHandRig {
+  const placeholderTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  placeholderTex.needsUpdate = true;
+
+  const geom = new THREE.PlaneGeometry(LEFT_HAND_RIG_WIDTH, LEFT_HAND_RIG_LENGTH, 16, 28);
+  geom.rotateX(-Math.PI / 2);
+
+  const pos = geom.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const rawX = pos.getX(i);
+    const rawZ = pos.getZ(i);
+    const localX = rawX + LEFT_HAND_CENTER_X;
+    const localZ = rawZ + LEFT_HAND_CENTER_Z;
+    const u = rawX / LEFT_HAND_RIG_WIDTH + 0.5;
+    const v = rawZ / LEFT_HAND_RIG_LENGTH + 0.5;
+
+    const xNorm = (u - 0.47) * 2.2;
+    const archX = Math.max(0, 1.0 - xNorm * xNorm * 1.9);
+
+    let elevY = 0.03;
+    if (v >= 0.33 && v < 0.72) {
+      // Curled fingertips touch low (y~0.03), knuckles & hand dorsum arch up to ~0.25
+      const ht = (v - 0.33) / 0.39;
+      elevY = 0.03 + 0.22 * Math.sin(ht * Math.PI) * archX;
+    } else if (v >= 0.72) {
+      // Wrist & dark charcoal sleeve cuff
+      elevY = 0.14 * archX + 0.04;
+    }
+
+    pos.setXYZ(i, localX, elevY, localZ);
+  }
+  geom.computeVertexNormals();
+
+  const uniforms: HelperLeftHandRig['uniforms'] = {
+    uHandMap: { value: placeholderTex as THREE.Texture },
+    uHasHandMap: { value: 0 },
+    uLightDir: sharedLightDir,
+    uLiftHeight: { value: 0 },
+    uOpacity: { value: 1 },
+    uPinch: { value: 0 },
+    uWristBend: { value: 0 },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: LEFT_HAND_VERTEX,
+    fragmentShader: LEFT_HAND_FRAGMENT,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.renderOrder = 9;
+
+  const group = new THREE.Group();
+  group.add(mesh);
+
+  return {
+    group,
     mesh,
     uniforms,
     placeholderTex,
