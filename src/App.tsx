@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Scissors, Sparkles, Upload } from 'lucide-react';
+import { Scissors, Upload } from 'lucide-react';
 import { ExportPanel } from './components/ExportPanel';
 import { ImageCropModal } from './components/ImageCropModal';
 import { PlaybackBar } from './components/PlaybackBar';
@@ -12,6 +12,7 @@ import {
   buildImagePyramid,
   createDemoImage,
   getDefaultCenterCrop,
+  loadDefaultDemoCanvas,
   renderCroppedSquare,
 } from './engine/imagePyramid';
 import { SliceSceneRenderer } from './engine/renderer';
@@ -32,8 +33,8 @@ function getPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
   height: number;
 } {
   return aspectRatio === '9:16'
-    ? { width: 540, height: 960 }
-    : { width: 720, height: 720 };
+    ? { width: 720, height: 1280 }
+    : { width: 960, height: 960 };
 }
 
 export default function App() {
@@ -42,7 +43,8 @@ export default function App() {
     durationSec: DEFAULT_VIDEO_DURATION,
     tableStyle: 'oak-craft',
     material: 'chocolate',
-    motionStyle: 'dynamic',
+    handStyle: 'bare-chef',
+    motionStyle: 'draw-slice',
     aspectRatio: '1:1',
     soundStyle: 'bamboo',
   });
@@ -84,6 +86,9 @@ export default function App() {
   const timeRef = useRef(0);
   const isPlayingRef = useRef(true);
   const isExportingRef = useRef(false);
+  const hasCustomImageRef = useRef(false);
+  const maxGridRef = useRef(animConfig.maxGrid);
+  maxGridRef.current = animConfig.maxGrid;
   const lastSoundStyleRef = useRef<SoundStyle>('bamboo');
 
   const schedule = useMemo(
@@ -104,6 +109,10 @@ export default function App() {
   useEffect(() => {
     isExportingRef.current = isExporting;
   }, [isExporting]);
+
+  useEffect(() => {
+    hasCustomImageRef.current = Boolean(customImage);
+  }, [customImage]);
 
   // Helper to rebuild cropped square canvas & WebGL image pyramid
   const rebuildPyramidFromSource = useCallback(
@@ -152,6 +161,7 @@ export default function App() {
       animConfig.material,
       animConfig.aspectRatio,
       animConfig.tableStyle,
+      animConfig.handStyle,
       animConfig.motionStyle,
       () => {
         if (!isExportingRef.current && rendererRef.current) {
@@ -162,6 +172,13 @@ export default function App() {
     const dims = getPreviewDimensions(animConfig.aspectRatio);
     sceneRenderer.resize(dims.width, dims.height, animConfig.aspectRatio);
     rendererRef.current = sceneRenderer;
+
+    // Immediately upgrade from sync fallback to the curated photographic default portrait
+    let disposed = false;
+    void loadDefaultDemoCanvas(512).then((portraitCanvas) => {
+      if (disposed || hasCustomImageRef.current) return;
+      rebuildPyramidFromSource(portraitCanvas, null, maxGridRef.current);
+    });
 
     // Initial render + live audio controller
     const audio = new LiveAudioController();
@@ -216,6 +233,7 @@ export default function App() {
     rafId = requestAnimationFrame(tick);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener('pointerdown', handleFirstGesture);
       window.removeEventListener('keydown', handleFirstGesture);
@@ -261,7 +279,18 @@ export default function App() {
     });
   }, [animConfig.tableStyle]);
 
-  // Update 6-DOF knife motion style
+  // Update photorealistic hand / real knife appearance
+  useEffect(() => {
+    const r = rendererRef.current;
+    if (!r) return;
+    void r.setHandStyle(animConfig.handStyle).then(() => {
+      if (!isExportingRef.current) {
+        r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
+      }
+    });
+  }, [animConfig.handStyle]);
+
+  // Update 5 real-human cutting schools
   useEffect(() => {
     const r = rendererRef.current;
     if (!r) return;
@@ -360,13 +389,16 @@ export default function App() {
   const handleResetDemo = useCallback(() => {
     setCustomImage(null);
     setCropRect(null);
-    const demo = createDemoImage(512);
-    rebuildPyramidFromSource(demo, null, animConfig.maxGrid);
-    timeRef.current = 0;
-    setCurrentTime(0);
-    audioRef.current?.reset(0);
-    setIsPlaying(true);
-  }, [animConfig.maxGrid, rebuildPyramidFromSource]);
+    hasCustomImageRef.current = false;
+    void loadDefaultDemoCanvas(512).then((demo) => {
+      if (hasCustomImageRef.current) return;
+      rebuildPyramidFromSource(demo, null, maxGridRef.current);
+      timeRef.current = 0;
+      setCurrentTime(0);
+      audioRef.current?.reset(0);
+      setIsPlaying(true);
+    });
+  }, [rebuildPyramidFromSource]);
 
   const handleSelectCustomTable = useCallback((file: File) => {
     if (!file.type.startsWith('image/')) return;
@@ -504,7 +536,7 @@ export default function App() {
 
   return (
     <div
-      className="relative min-h-screen text-slate-900 flex flex-col overflow-x-clip"
+      className="relative min-h-screen lg:h-dvh text-slate-900 flex flex-col overflow-x-clip lg:overflow-hidden"
       onDragOver={(e) => {
         e.preventDefault();
         if (!isExporting) setIsDragOver(true);
@@ -585,9 +617,9 @@ export default function App() {
       </header>
 
       {/* Main Workspace:
-          Mobile (< lg): Playback stage on TOP (order-1), Controls panel BELOW (order-2) — preserves original mobile layout
-          Desktop (>= lg): Compact Controls dock on LEFT (lg:order-1), Playback stage on RIGHT (lg:order-2) */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col lg:flex-row lg:items-center lg:justify-center gap-5 lg:gap-8 px-4 py-4 sm:px-6 lg:py-6">
+          Mobile (< lg): Playback stage on TOP (order-1), Controls panel BELOW (order-2)
+          Desktop (>= lg): Compact Controls dock on LEFT (lg:order-1), Maximized Playback stage on RIGHT (lg:order-2) */}
+      <main className="relative z-10 mx-auto flex w-full max-w-[1640px] flex-1 min-h-0 flex-col lg:flex-row lg:items-center lg:justify-center gap-4 lg:gap-5 px-3 py-3 sm:px-5 lg:px-5 lg:py-3">
         {/* Compact Left Control Dock on Desktop / Bottom Controls on Mobile */}
         <ExportPanel
           previewThumbUrl={previewThumbUrl}
@@ -618,33 +650,28 @@ export default function App() {
         />
 
         {/* Right Hero Playback Stage on Desktop / Top Stage on Mobile */}
-        <section className="order-1 lg:order-2 flex w-full flex-1 min-w-0 flex-col items-center justify-center gap-3.5">
-          {/* Crystal Glass Bezel around the 3D WebGL Canvas */}
+        <section className="order-1 lg:order-2 flex w-full flex-1 min-w-0 lg:h-full min-h-0 flex-col items-center justify-center gap-2">
+          {/* Maximized Crystal Glass Bezel around the 3D WebGL Canvas */}
           <div
-            className={`liquid-stage-frame relative rounded-[28px] p-2.5 transition-all duration-300 ${
+            className={`liquid-stage-frame relative inline-flex items-center justify-center rounded-[20px] p-1.5 transition-all duration-300 ${
               isDragOver ? 'ring-2 ring-indigo-400/70 shadow-indigo-500/20' : ''
             } ${
               animConfig.aspectRatio === '9:16'
-                ? 'h-[520px] sm:h-[600px] lg:h-[min(72vh,640px)] aspect-[9/16]'
-                : 'w-full max-w-[540px] lg:max-w-[min(560px,66vh)] aspect-square'
+                ? 'h-[min(78dvh,720px)] sm:h-[min(80dvh,780px)] lg:h-[calc(100dvh-76px)] max-w-full'
+                : 'w-full max-w-[min(94vw,76dvh)] lg:h-[min(calc(100dvh-76px),calc(100vw-356px),1260px)] lg:w-auto lg:max-w-full'
             }`}
           >
-            <div className="relative h-full w-full overflow-hidden rounded-[20px] bg-[#55341b] shadow-inner">
+            <div
+              className={`relative overflow-hidden rounded-[15px] bg-[#55341b] shadow-inner ${
+                animConfig.aspectRatio === '9:16'
+                  ? 'h-full aspect-[9/16] max-w-full'
+                  : 'w-full lg:w-auto lg:h-full aspect-square'
+              }`}
+            >
               <canvas
                 ref={canvasRef}
-                className="h-full w-full block object-contain"
+                className="h-full w-full block object-cover"
               />
-
-              {/* Top-left crystal HUD badge */}
-              <div className="liquid-hud-pill pointer-events-none absolute left-3 top-3 rounded-full px-3 py-1 font-mono text-[11px] font-medium text-slate-900">
-                {animConfig.aspectRatio} · {animConfig.maxGrid}×{animConfig.maxGrid} · {animConfig.durationSec}s
-              </div>
-
-              {/* Top-right desktop real-time renderer badge */}
-              <div className="liquid-hud-pill pointer-events-none hidden lg:inline-flex items-center gap-1.5 absolute right-3 top-3 rounded-full px-3 py-1 text-[11px] font-medium text-slate-800">
-                <Sparkles className="h-3 w-3 text-indigo-500" />
-                WebGL2 实时渲染
-              </div>
 
               {/* Light Frosted Drag Overlay */}
               {isDragOver && (
@@ -665,7 +692,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="w-full max-w-[560px]">
+          <div className="w-full max-w-[680px] shrink-0">
             <PlaybackBar
               schedule={schedule}
               currentTime={currentTime}

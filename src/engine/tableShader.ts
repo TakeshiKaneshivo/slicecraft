@@ -174,6 +174,9 @@ export interface TableUniforms {
   uKnifePos: THREE.IUniform<THREE.Vector3>;
   uKnifeRotY: THREE.IUniform<number>;
   uKnifeVisible: THREE.IUniform<number>;
+  uHandShadowMap: THREE.IUniform<THREE.Texture>;
+  uUseHandShadow: THREE.IUniform<number>;
+  uHandBounds: THREE.IUniform<THREE.Vector4>;
   uTableMap: THREE.IUniform<THREE.Texture>;
   uHasTableMap: THREE.IUniform<number>;
   uTableUvSpan: THREE.IUniform<number>;
@@ -194,6 +197,9 @@ export function createTableMaterial(
   sharedKnifePos: THREE.IUniform<THREE.Vector3>,
   sharedKnifeRotY: THREE.IUniform<number>,
   sharedKnifeVisible: THREE.IUniform<number>,
+  sharedHandShadowMap: THREE.IUniform<THREE.Texture>,
+  sharedUseHandShadow: THREE.IUniform<number>,
+  sharedHandBounds: THREE.IUniform<THREE.Vector4>,
 ): { material: THREE.ShaderMaterial; uniforms: TableUniforms; placeholderTex: THREE.DataTexture } {
   const placeholderTex = createPlaceholderTexture();
   const uniforms: TableUniforms = {
@@ -201,6 +207,9 @@ export function createTableMaterial(
     uKnifePos: sharedKnifePos,
     uKnifeRotY: sharedKnifeRotY,
     uKnifeVisible: sharedKnifeVisible,
+    uHandShadowMap: sharedHandShadowMap,
+    uUseHandShadow: sharedUseHandShadow,
+    uHandBounds: sharedHandBounds,
     uTableMap: { value: placeholderTex },
     uHasTableMap: { value: 0 },
     uTableUvSpan: { value: 8.6 },

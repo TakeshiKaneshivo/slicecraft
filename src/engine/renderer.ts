@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { applyKnifeEnvMap, createKnifeMesh, createStudioEnvMap } from './knife';
+import {
+  createHandAssetTextures,
+  createHandShadowBounds,
+} from './handAssets';
+import {
+  createPhotorealHandRig,
+  type PhotorealHandRig,
+} from './handKnifeRig';
 import {
   createSharedSlabUniforms,
   createSlabSideMaterial,
@@ -19,6 +26,7 @@ import { createTableMaterial, type TableUniforms } from './tableShader';
 import { evaluateTimeline, SLAB_HEIGHT, SLAB_SIZE } from './timeline';
 import type {
   AspectRatio,
+  HandStyle,
   ImagePyramid,
   KnifeMotionStyle,
   MaterialStyle,
@@ -89,17 +97,23 @@ export class SliceSceneRenderer {
   private readonly slabUniforms: SlabUniforms;
   private readonly tableUniforms: TableUniforms;
   private readonly tablePlaceholderTex: THREE.DataTexture;
-  private readonly knifeGroup: THREE.Group;
+  private readonly handShadowPlaceholderTex: THREE.DataTexture;
+  private readonly handRig: PhotorealHandRig;
 
-  private envMap: THREE.Texture;
   private activePresetTableTex: THREE.Texture | null = null;
   private customTableAsset: CustomTableAsset | null = null;
   private tableStyle: TableStyle = 'oak-craft';
   private tableLoadVersion = 0;
   private pendingTablePromise: Promise<void> | null = null;
+
+  private activeHandColorTex: THREE.Texture | null = null;
+  private activeHandShadowTex: THREE.Texture | null = null;
+  private handLoadVersion = 0;
+  private pendingHandPromise: Promise<void> | null = null;
+
   private onAssetReady?: () => void;
 
-  private motionStyle: KnifeMotionStyle = 'dynamic';
+  private motionStyle: KnifeMotionStyle = 'draw-slice';
   private pyramid: ImagePyramid;
   private aspectRatio: AspectRatio = '1:1';
   private width = 720;
@@ -121,7 +135,8 @@ export class SliceSceneRenderer {
     materialStyle: MaterialStyle = 'chocolate',
     aspectRatio: AspectRatio = '1:1',
     tableStyle: TableStyle = 'oak-craft',
-    motionStyle: KnifeMotionStyle = 'dynamic',
+    handStyle: HandStyle = 'bare-chef',
+    motionStyle: KnifeMotionStyle = 'draw-slice',
     onAssetReady?: () => void,
   ) {
     this.pyramid = initialPyramid;
@@ -148,18 +163,23 @@ export class SliceSceneRenderer {
 
     this.camera = new THREE.PerspectiveCamera(26, 1, 0.5, 80);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ec, 2.35);
-    keyLight.position.copy(this.lightDir).multiplyScalar(12);
-    this.scene.add(keyLight);
-
-    const fillLight = new THREE.HemisphereLight(0xfff5e8, 0x694225, 0.85);
-    this.scene.add(fillLight);
-
-    this.envMap = createStudioEnvMap(this.renderer, initMeta.bounceHex);
+    this.handShadowPlaceholderTex = new THREE.DataTexture(
+      new Uint8Array([0, 0, 0, 255]),
+      1,
+      1,
+      THREE.RGBAFormat,
+    );
+    this.handShadowPlaceholderTex.needsUpdate = true;
 
     const fallbackTex =
       initialPyramid.textures.get('1x1') ?? initialPyramid.textures.values().next().value!;
-    this.slabUniforms = createSharedSlabUniforms(fallbackTex, this.lightDir, materialStyle);
+    this.slabUniforms = createSharedSlabUniforms(
+      fallbackTex,
+      this.lightDir,
+      materialStyle,
+      this.handShadowPlaceholderTex,
+      createHandShadowBounds(),
+    );
 
     // 1. Photorealistic PBR Tabletop
     const tableGeom = new THREE.PlaneGeometry(30, 30);
@@ -169,6 +189,9 @@ export class SliceSceneRenderer {
       this.slabUniforms.uKnifePos,
       this.slabUniforms.uKnifeRotY,
       this.slabUniforms.uKnifeVisible,
+      this.slabUniforms.uHandShadowMap,
+      this.slabUniforms.uUseHandShadow,
+      this.slabUniforms.uHandBounds,
     );
     this.tableUniforms = tableBuilt.uniforms;
     this.tablePlaceholderTex = tableBuilt.placeholderTex;
@@ -205,9 +228,9 @@ export class SliceSceneRenderer {
 
     this.scene.add(slabGroup);
 
-    // 3. Brushed-Steel 3D Knife
-    this.knifeGroup = createKnifeMesh(this.envMap);
-    this.scene.add(this.knifeGroup);
+    // 3. Photorealistic 2.5D Real Hand + Japanese Chef Knife Rig
+    this.handRig = createPhotorealHandRig(this.slabUniforms.uLightDir);
+    this.scene.add(this.handRig.pivotGroup);
 
     // 4. Fullscreen accumulation + sRGB present quad
     this.accumMat = new THREE.ShaderMaterial({
@@ -238,16 +261,7 @@ export class SliceSceneRenderer {
 
     this.resize(this.width, this.height, aspectRatio);
     void this.setTableStyle(tableStyle);
-  }
-
-  private updateEnvBounce(bounceHex: number, bgHex: number): void {
-    if (this.disposed) return;
-    this.scene.background = new THREE.Color(bgHex);
-    const nextEnv = createStudioEnvMap(this.renderer, bounceHex);
-    const prevEnv = this.envMap;
-    this.envMap = nextEnv;
-    applyKnifeEnvMap(this.knifeGroup, nextEnv);
-    prevEnv.dispose();
+    void this.setHandStyle(handStyle);
   }
 
   setPyramid(pyramid: ImagePyramid): void {
@@ -262,9 +276,39 @@ export class SliceSceneRenderer {
     this.motionStyle = style;
   }
 
-  /**
-   * Uploads and activates a custom user-provided tabletop image (center-cropped 1:1 cover).
-   */
+  setHandStyle(style: HandStyle): Promise<void> {
+    const version = ++this.handLoadVersion;
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    const p = createHandAssetTextures(style, maxAniso)
+      .then(({ colorTex, shadowTex }) => {
+        if (this.disposed || version !== this.handLoadVersion) {
+          colorTex.dispose();
+          shadowTex.dispose();
+          return;
+        }
+        const prevColor = this.activeHandColorTex;
+        const prevShadow = this.activeHandShadowTex;
+        this.activeHandColorTex = colorTex;
+        this.activeHandShadowTex = shadowTex;
+
+        this.handRig.uniforms.uHandMap.value = colorTex;
+        this.handRig.uniforms.uHasHandMap.value = 1;
+        this.slabUniforms.uHandShadowMap.value = shadowTex;
+        this.slabUniforms.uUseHandShadow.value = 1;
+
+        prevColor?.dispose();
+        prevShadow?.dispose();
+        this.onAssetReady?.();
+      })
+      .catch(() => {
+        // Keep previous texture if loading fails
+      });
+
+    this.pendingHandPromise = p;
+    return p;
+  }
+
   setCustomTableImage(source: HTMLImageElement | HTMLCanvasElement | null): string | null {
     if (this.disposed) return null;
     if (this.customTableAsset) {
@@ -298,7 +342,7 @@ export class SliceSceneRenderer {
     this.tableUniforms.uTableMap.value = this.customTableAsset.texture;
     this.tableUniforms.uHasTableMap.value = 1;
     this.tableUniforms.uTablePbrParams.value.set(...CUSTOM_TABLE_PBR);
-    this.updateEnvBounce(this.customTableAsset.bounceHex, this.customTableAsset.bgHex);
+    this.scene.background = new THREE.Color(this.customTableAsset.bgHex);
     this.onAssetReady?.();
   }
 
@@ -328,12 +372,12 @@ export class SliceSceneRenderer {
         this.tableUniforms.uTableMap.value = texture;
         this.tableUniforms.uHasTableMap.value = 1;
         this.tableUniforms.uTablePbrParams.value.set(...meta.pbrParams);
-        this.updateEnvBounce(meta.bounceHex, meta.bgHex);
+        this.scene.background = new THREE.Color(meta.bgHex);
         prevTex?.dispose();
         this.onAssetReady?.();
       })
       .catch(() => {
-        // Gracefully retain procedural oak fallback if offline asset fails
+        // Retain procedural oak fallback
       });
 
     this.pendingTablePromise = p;
@@ -341,9 +385,10 @@ export class SliceSceneRenderer {
   }
 
   async waitForAssetsReady(): Promise<void> {
-    if (this.pendingTablePromise) {
-      await this.pendingTablePromise;
-    }
+    await Promise.all([
+      this.pendingTablePromise ?? Promise.resolve(),
+      this.pendingHandPromise ?? Promise.resolve(),
+    ]);
   }
 
   resize(width: number, height: number, aspectRatio: AspectRatio): void {
@@ -398,23 +443,39 @@ export class SliceSceneRenderer {
     this.slabUniforms.uFirstCutTime.value = state.firstCutTime;
     this.slabUniforms.uCutInterval.value = state.cutInterval;
     this.slabUniforms.uSplitDuration.value = state.splitDuration;
+    this.slabUniforms.uSliceZipDelay.value = state.sliceZipDelay;
     this.slabUniforms.uPassActive.value = state.passActive ? 1 : 0;
 
-    // 6-DOF Knife transform: compose longitudinal drawOffset along active blade axis
+    // Dual-pivot 6-DOF transform supporting both center-draw and tip-fulcrum rock-chop!
     const totalRotY = state.knife.rotY + state.knife.yawDrift;
-    const worldKnifeX = state.knife.x + Math.sin(totalRotY) * state.knife.drawOffset;
-    const worldKnifeZ = state.knife.z + Math.cos(totalRotY) * state.knife.drawOffset;
+    const sinY = Math.sin(totalRotY);
+    const cosY = Math.cos(totalRotY);
 
-    this.knifeGroup.visible = state.knife.visible;
-    this.knifeGroup.position.set(worldKnifeX, state.knife.y, worldKnifeZ);
-    this.knifeGroup.rotation.set(state.knife.pitch, totalRotY, state.knife.roll, 'YXZ');
+    const localPivotZ = state.knife.drawOffset + state.knife.pivotZ;
+    const pivotWorldX = state.knife.x + sinY * localPivotZ;
+    const pivotWorldZ = state.knife.z + cosY * localPivotZ;
 
-    this.slabUniforms.uKnifePos.value.set(worldKnifeX, state.knife.y, worldKnifeZ);
+    this.handRig.pivotGroup.visible = state.knife.visible;
+    this.handRig.pivotGroup.position.set(pivotWorldX, state.knife.y, pivotWorldZ);
+    this.handRig.pivotGroup.rotation.set(state.knife.pitch, totalRotY, state.knife.roll, 'YXZ');
+    this.handRig.offsetGroup.position.set(0, 0, -state.knife.pivotZ);
+
+    const liftHeight = Math.max(0, state.knife.y - SLAB_HEIGHT) + Math.max(0, -state.knife.pitch) * 0.9;
+    this.handRig.uniforms.uLiftHeight.value = liftHeight;
+    this.handRig.uniforms.uPitch.value = state.knife.pitch;
+    this.handRig.uniforms.uRoll.value = state.knife.roll;
+
+    // Sync world knife/hand center & effective elevation into shadow projection shader
+    const centerWorldX = state.knife.x + sinY * state.knife.drawOffset;
+    const centerWorldZ = state.knife.z + cosY * state.knife.drawOffset;
+    const effectiveShadowY = state.knife.y + Math.max(0, -state.knife.pitch) * 1.15;
+
+    this.slabUniforms.uKnifePos.value.set(centerWorldX, effectiveShadowY, centerWorldZ);
     this.slabUniforms.uKnifeRotY.value = totalRotY;
     this.slabUniforms.uKnifeVisible.value = state.knife.visible ? 1 : 0;
 
-    // Camera positioning: 1:1 tight framing vs 9:16 portrait framing with photorealistic tabletop margins
-    const baseDist = this.aspectRatio === '9:16' ? 17.6 : 10.65;
+    // Camera framing: 1:1 slightly wider so gripping hand & knuckles frame naturally; 9:16 full portrait
+    const baseDist = this.aspectRatio === '9:16' ? 17.6 : 11.25;
     const dist = baseDist / state.camera.zoomScale;
 
     const camX = -0.032 * dist + state.camera.offsetX;
@@ -502,23 +563,23 @@ export class SliceSceneRenderer {
   dispose(): void {
     this.disposed = true;
     this.tableLoadVersion++;
+    this.handLoadVersion++;
     this.sceneRT?.dispose();
     this.accumRT?.dispose();
-    this.envMap.dispose();
     this.activePresetTableTex?.dispose();
     this.customTableAsset?.texture.dispose();
     this.tablePlaceholderTex.dispose();
+    this.activeHandColorTex?.dispose();
+    this.activeHandShadowTex?.dispose();
+    this.handShadowPlaceholderTex.dispose();
+    this.handRig.dispose();
     this.accumMat.dispose();
     this.presentMat.dispose();
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
+      if (obj instanceof THREE.Mesh && obj !== this.handRig.mesh) {
         obj.geometry.dispose();
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m instanceof THREE.MeshStandardMaterial) {
-            m.roughnessMap?.dispose();
-            m.bumpMap?.dispose();
-          }
           m.dispose();
         }
       }

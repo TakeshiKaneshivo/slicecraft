@@ -10,12 +10,15 @@ uniform vec3 uLightDir;
 uniform vec3 uKnifePos;
 uniform float uKnifeRotY;
 uniform float uKnifeVisible;
+uniform sampler2D uHandShadowMap;
+uniform float uUseHandShadow;
+uniform vec4 uHandBounds; // (xMin, xMax, zMin, zMax) in knife local space
 
 float computeKnifeShadow(vec3 worldPos) {
   if (uKnifeVisible < 0.01) return 1.0;
 
-  // Ray from surface point toward light; find intersection with blade plane
-  float bladeMidY = uKnifePos.y + 0.08;
+  // Ray from surface point toward studio key light; intersect hand/blade height plane
+  float bladeMidY = uKnifePos.y + 0.14;
   float dy = bladeMidY - worldPos.y;
   if (dy <= -0.02) return 1.0;
 
@@ -28,17 +31,35 @@ float computeKnifeShadow(vec3 worldPos) {
   float lx = d.x * c - d.y * s;
   float lz = d.x * s + d.y * c;
 
-  // Blade segment runs along local Z from z = -3.6 (tip) to z = +2.10 (collar)
-  // Handle segment runs from z = +2.10 to z = +4.2
-  float halfWidth = lz > 2.08 ? 0.085 : mix(0.022, 0.045, smoothstep(-3.6, 2.08, lz));
-  float clampedZ = clamp(lz, -3.6, 4.2);
+  if (uUseHandShadow > 0.5) {
+    vec2 uv = vec2(
+      (lx - uHandBounds.x) / max(0.001, uHandBounds.y - uHandBounds.x),
+      (lz - uHandBounds.z) / max(0.001, uHandBounds.w - uHandBounds.z)
+    );
+    if (uv.x < -0.04 || uv.x > 1.04 || uv.y < -0.04 || uv.y > 1.04) return 1.0;
+
+    // 5-tap penumbra blur widens physically as hand lifts higher above board
+    float sp = 0.004 + 0.014 * clamp(tRay, 0.0, 2.2);
+    float s0 = texture2D(uHandShadowMap, clamp(uv, 0.0, 1.0)).r;
+    float s1 = texture2D(uHandShadowMap, clamp(uv + vec2(sp, sp * 0.55), 0.0, 1.0)).r;
+    float s2 = texture2D(uHandShadowMap, clamp(uv + vec2(-sp, sp * 0.55), 0.0, 1.0)).r;
+    float s3 = texture2D(uHandShadowMap, clamp(uv + vec2(sp, -sp * 0.55), 0.0, 1.0)).r;
+    float s4 = texture2D(uHandShadowMap, clamp(uv + vec2(-sp, -sp * 0.55), 0.0, 1.0)).r;
+    float mask = (s0 * 2.0 + s1 + s2 + s3 + s4) / 6.0;
+
+    float edgeFade = smoothstep(-0.02, 0.02, uv.x) * (1.0 - smoothstep(0.98, 1.02, uv.x))
+                   * smoothstep(-0.02, 0.02, uv.y) * (1.0 - smoothstep(0.98, 1.02, uv.y));
+    float darkness = mix(0.56, 0.28, clamp(tRay * 0.58, 0.0, 1.0));
+    return 1.0 - mask * edgeFade * darkness * uKnifeVisible;
+  }
+
+  // Analytic bar fallback while shadow texture loads
+  float halfWidth = lz > 1.15 ? 0.085 : mix(0.022, 0.045, smoothstep(-2.6, 1.15, lz));
+  float clampedZ = clamp(lz, -2.6, 4.0);
   float distToCenter = length(vec2(max(0.0, abs(lx) - halfWidth), lz - clampedZ));
 
-  // Penumbra widens physically with blade height above surface
   float penumbra = 0.024 + 0.145 * tRay;
   float shadowMask = 1.0 - smoothstep(0.0, penumbra, distToCenter);
-
-  // Stronger, crisper shadow when blade is close; softer when lifted high
   float darkness = mix(0.58, 0.34, clamp(tRay * 0.72, 0.0, 1.0));
   return 1.0 - shadowMask * darkness * uKnifeVisible;
 }
@@ -47,19 +68,18 @@ float computeKnifeShadow(vec3 worldPos) {
 export interface MaterialPresetMeta {
   id: MaterialStyle;
   index: number;
-  icon: string;
   label: string;
   shortLabel: string;
 }
 
 export const MATERIAL_PRESETS: readonly MaterialPresetMeta[] = [
-  { id: 'chocolate', index: 0, icon: '🍫', label: '经典黑巧', shortLabel: '黑巧' },
-  { id: 'jelly', index: 1, icon: '🍓', label: '水晶果冻', shortLabel: '果冻' },
-  { id: 'sugar-frost', index: 2, icon: '🧊', label: '磨砂冰糖', shortLabel: '冰糖' },
-  { id: 'ceramic', index: 3, icon: '🏺', label: '窑变釉瓷', shortLabel: '釉瓷' },
-  { id: 'clay', index: 4, icon: '🧁', label: '软陶黏土', shortLabel: '软陶' },
-  { id: 'kinetic-sand', index: 5, icon: '🏜️', label: '太空动力沙', shortLabel: '动力沙' },
-  { id: 'metallic-candy', index: 6, icon: '🪩', label: '糖果金属', shortLabel: '糖果金属' },
+  { id: 'chocolate', index: 0, label: '经典黑巧', shortLabel: '黑巧' },
+  { id: 'jelly', index: 1, label: '水晶果冻', shortLabel: '果冻' },
+  { id: 'sugar-frost', index: 2, label: '磨砂冰糖', shortLabel: '冰糖' },
+  { id: 'ceramic', index: 3, label: '窑变釉瓷', shortLabel: '釉瓷' },
+  { id: 'clay', index: 4, label: '软陶黏土', shortLabel: '软陶' },
+  { id: 'kinetic-sand', index: 5, label: '太空动力沙', shortLabel: '动力沙' },
+  { id: 'metallic-candy', index: 6, label: '糖果金属', shortLabel: '糖果金属' },
 ];
 
 export function getMaterialStyleIndex(style: MaterialStyle): number {
@@ -93,6 +113,7 @@ uniform float uTime;
 uniform float uFirstCutTime;
 uniform float uCutInterval;
 uniform float uSplitDuration;
+uniform float uSliceZipDelay;
 uniform float uPassActive;
 uniform float uMaterialIndex; // 0=chocolate, 1=jelly, 2=sugar-frost, 3=ceramic, 4=clay, 5=kinetic-sand, 6=metallic-candy
 
@@ -220,9 +241,11 @@ float materialMicroRelief(vec2 uv, float m, float fade) {
 float computeSplitT(vec2 uv) {
   if (uPassActive < 0.5) return 1.0;
   float axisCoord = uAxis < 0.5 ? uv.x : uv.y;
+  float alongCut = uAxis < 0.5 ? uv.y : uv.x; // 0 = far edge (-Z/-X), 1 = near edge (+Z/+X)
   float countBefore = uAxis < 0.5 ? uGridBefore.x : uGridBefore.y;
   float idx = clamp(floor(axisCoord * countBefore), 0.0, countBefore - 1.0);
-  float tCut = uFirstCutTime + idx * uCutInterval;
+  // Progressive unzip: cut seam opens pixel-by-pixel right behind the drawing blade!
+  float tCut = uFirstCutTime + idx * uCutInterval + alongCut * uSliceZipDelay;
   float raw = clamp((uTime - tCut) / max(0.001, uSplitDuration), 0.0, 1.0);
   return 1.0 - pow(1.0 - raw, 3.0);
 }
@@ -419,6 +442,7 @@ uniform float uTime;
 uniform float uFirstCutTime;
 uniform float uCutInterval;
 uniform float uSplitDuration;
+uniform float uSliceZipDelay;
 uniform float uPassActive;
 uniform float uMaterialIndex;
 uniform float uSideType; // 0 = front (+Z), 1 = right (+X), 2 = back (-Z), 3 = left (-X)
@@ -484,14 +508,15 @@ void main() {
   if (uPassActive > 0.5) {
     if (cutHitsThisSide) {
       float idx = clamp(floor(alongCoord * countBefore), 0.0, countBefore - 1.0);
-      float tCut = uFirstCutTime + idx * uCutInterval;
+      float sideZip = (uSideType < 1.5) ? uSliceZipDelay : 0.0;
+      float tCut = uFirstCutTime + idx * uCutInterval + sideZip;
       float raw = clamp((uTime - tCut) / max(0.001, uSplitDuration), 0.0, 1.0);
       splitT = 1.0 - pow(1.0 - raw, 3.0);
     } else {
       float edgeIdx = (uSideType < 0.5 || (uSideType > 0.5 && uSideType < 1.5))
         ? ((uAxis < 0.5 ? uGridBefore.x : uGridBefore.y) - 1.0)
         : 0.0;
-      float tCut = uFirstCutTime + edgeIdx * uCutInterval;
+      float tCut = uFirstCutTime + edgeIdx * uCutInterval + alongCoord * uSliceZipDelay;
       float raw = clamp((uTime - tCut) / max(0.001, uSplitDuration), 0.0, 1.0);
       splitT = 1.0 - pow(1.0 - raw, 3.0);
     }
@@ -553,11 +578,15 @@ export interface SlabUniforms {
   uFirstCutTime: THREE.IUniform<number>;
   uCutInterval: THREE.IUniform<number>;
   uSplitDuration: THREE.IUniform<number>;
+  uSliceZipDelay: THREE.IUniform<number>;
   uPassActive: THREE.IUniform<number>;
   uLightDir: THREE.IUniform<THREE.Vector3>;
   uKnifePos: THREE.IUniform<THREE.Vector3>;
   uKnifeRotY: THREE.IUniform<number>;
   uKnifeVisible: THREE.IUniform<number>;
+  uHandShadowMap: THREE.IUniform<THREE.Texture>;
+  uUseHandShadow: THREE.IUniform<number>;
+  uHandBounds: THREE.IUniform<THREE.Vector4>;
   uMaterialIndex: THREE.IUniform<number>;
 }
 
@@ -565,6 +594,8 @@ export function createSharedSlabUniforms(
   initialTex: THREE.Texture,
   lightDir: THREE.Vector3,
   style: MaterialStyle,
+  handShadowPlaceholder: THREE.Texture,
+  handBounds: THREE.Vector4,
 ): SlabUniforms {
   return {
     uTexBefore: { value: initialTex },
@@ -576,11 +607,15 @@ export function createSharedSlabUniforms(
     uFirstCutTime: { value: 0.45 },
     uCutInterval: { value: 1.0 },
     uSplitDuration: { value: 0.14 },
+    uSliceZipDelay: { value: 0.16 },
     uPassActive: { value: 1 },
     uLightDir: { value: lightDir.clone().normalize() },
     uKnifePos: { value: new THREE.Vector3(0, 1, 0) },
     uKnifeRotY: { value: 0 },
     uKnifeVisible: { value: 1 },
+    uHandShadowMap: { value: handShadowPlaceholder },
+    uUseHandShadow: { value: 0 },
+    uHandBounds: { value: handBounds },
     uMaterialIndex: { value: getMaterialStyleIndex(style) },
   };
 }

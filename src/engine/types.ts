@@ -19,7 +19,13 @@ export type MaterialStyle =
   | 'clay'
   | 'kinetic-sand'
   | 'metallic-candy';
-export type KnifeMotionStyle = 'dynamic' | 'gentle' | 'classic';
+export type HandStyle = 'bare-chef' | 'glove-chef' | 'real-knife';
+export type KnifeMotionStyle =
+  | 'draw-slice'
+  | 'rock-chop'
+  | 'press-cut'
+  | 'chef-tap'
+  | 'score-glide';
 export type SoundStyle =
   | 'bamboo'
   | 'crystal'
@@ -49,6 +55,7 @@ export interface AnimationConfig {
   durationSec: VideoDuration;
   tableStyle: TableStyle;
   material: MaterialStyle;
+  handStyle: HandStyle;
   motionStyle: KnifeMotionStyle;
   aspectRatio: AspectRatio;
   soundStyle: SoundStyle;
@@ -75,8 +82,12 @@ export interface CutPass {
   startTime: number;
   /** Time of the first blade strike */
   firstCutTime: number;
-  /** Interval between consecutive blade strikes in this pass */
+  /** Interval between consecutive visual cut seams in this pass */
   cutInterval: number;
+  /** Effective number of rhythmic knife chops & audio strikes in this pass (<= numCuts) */
+  rhythmCuts: number;
+  /** Interval between consecutive rhythmic knife chops & audio strikes (>= cutInterval) */
+  rhythmInterval: number;
   /** Time of the last blade strike */
   lastCutTime: number;
   /** End time of this pass (after blade lifts from last cut) */
@@ -112,25 +123,29 @@ export interface TimelineState {
   firstCutTime: number;
   cutInterval: number;
   splitDuration: number;
+  /** Duration (s) for a cut seam to progressively unzip from far edge -> near edge behind the blade */
+  sliceZipDelay: number;
   /** Shader flag: 1 when active pass is in progress, 0 when frozen at final grid */
   passActive: boolean;
   /** Current stage label for HUD, e.g. "16×8 → 16×16" */
   stageLabel: string;
-  /** Knife world transform in slab space (slab is 4x4 on XZ, top at y=0.26) */
+  /** Knife / real-hand world transform in slab space (slab is 4x4 on XZ, top at y=0.26) */
   knife: {
     x: number;
     y: number;
     z: number;
     /** Rotation around +Y: 0 = vertical cut (handle +Z, tip -Z); +PI/2 = horizontal cut (handle +X, tip -X) */
     rotY: number;
-    /** Subtle pitch tilt around blade lateral axis when chopping / rocking */
+    /** Pitch tilt around blade lateral axis (- lifts handle/hand up, + presses heel down) */
     pitch: number;
-    /** Natural wrist roll / banking around blade longitudinal axis */
+    /** Natural wrist roll / oblique tilt around blade longitudinal axis */
     roll: number;
     /** Subtle airborne hover yaw micro-drift (strictly 0 on cut impact) */
     yawDrift: number;
     /** Longitudinal push/pull draw-slice offset along blade axis */
     drawOffset: number;
+    /** Local Z pivot point for pitch rocking (0 = center, -2.05 = blade tip fulcrum for rock-chop) */
+    pivotZ: number;
     /** Instantaneous strike impact energy [0..1] for micro-juice */
     impactEnergy: number;
     /** Visibility opacity / exit multiplier */

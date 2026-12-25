@@ -275,6 +275,39 @@ export function createDemoImage(size = 512): HTMLCanvasElement {
   return canvas;
 }
 
+export const DEFAULT_DEMO_IMAGE_URL = '/demo/default-portrait.webp';
+
+let defaultDemoImgPromise: Promise<HTMLImageElement> | null = null;
+
+function loadDefaultDemoImage(): Promise<HTMLImageElement> {
+  if (defaultDemoImgPromise) return defaultDemoImgPromise;
+  defaultDemoImgPromise = new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = () => {
+      defaultDemoImgPromise = null;
+      reject(new Error(`Failed to load default portrait: ${DEFAULT_DEMO_IMAGE_URL}`));
+    };
+    img.src = DEFAULT_DEMO_IMAGE_URL;
+  });
+  return defaultDemoImgPromise;
+}
+
+/**
+ * Loads the curated photographic default portrait (/demo/default-portrait.webp) onto a square canvas,
+ * falling back gracefully to the procedural illustration if offline/unavailable.
+ */
+export async function loadDefaultDemoCanvas(size = 512): Promise<HTMLCanvasElement> {
+  try {
+    const img = await loadDefaultDemoImage();
+    const crop = getDefaultCenterCrop(img.naturalWidth, img.naturalHeight);
+    return renderCroppedSquare(img, crop, size);
+  } catch {
+    return createDemoImage(size);
+  }
+}
+
 /**
  * Computes default center square crop for any image dimensions.
  */

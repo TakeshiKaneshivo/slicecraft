@@ -2,19 +2,18 @@ import type { CutPass, SoundStyle, TimelineSchedule } from './types';
 
 export interface SoundPresetMeta {
   id: SoundStyle;
-  icon: string;
   label: string;
   desc: string;
 }
 
 export const SOUND_PRESETS: readonly SoundPresetMeta[] = [
-  { id: 'bamboo', icon: '🎋', label: '竹韵空灵（默认）', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
-  { id: 'crystal', icon: '💎', label: '晶脆糖果', desc: '焦糖脆壳双响 + 玻璃马林巴 Maj9' },
-  { id: 'mahjong', icon: '⌨️', label: '麻将脆轴', desc: '客制化麻将音雨滴轴 + 玉石脆点' },
-  { id: 'crispy-asmr', icon: '🍫', label: '极脆黑巧 ASMR', desc: '多颗粒脆裂 + 近场真实橡木砧板' },
-  { id: 'bubble', icon: '🫧', label: '气泡脆珠', desc: 'Q弹气泡脆破 + 亮丽 Lydian 拨弦' },
-  { id: 'musical', icon: '🪵', label: '原版木琴', desc: '经典干声 C 大调木琴' },
-  { id: 'mute', icon: '🔇', label: '静音', desc: '无音效预览与导出' },
+  { id: 'bamboo', label: '竹韵空灵（默认）', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
+  { id: 'crystal', label: '晶脆糖果', desc: '焦糖脆壳双响 + 玻璃马林巴 Maj9' },
+  { id: 'mahjong', label: '麻将脆轴', desc: '客制化麻将音雨滴轴 + 玉石脆点' },
+  { id: 'crispy-asmr', label: '极脆黑巧 ASMR', desc: '多颗粒脆裂 + 近场真实橡木砧板' },
+  { id: 'bubble', label: '气泡脆珠', desc: 'Q弹气泡脆破 + 亮丽 Lydian 拨弦' },
+  { id: 'musical', label: '原版木琴', desc: '经典干声 C 大调木琴' },
+  { id: 'mute', label: '静音', desc: '无音效预览与导出' },
 ];
 
 export interface SoundEvent {
@@ -148,31 +147,37 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
 
   for (let pIdx = 0; pIdx < totalPasses; pIdx++) {
     const pass: CutPass = passes[pIdx];
+    const count = pass.rhythmCuts;
+    const interval = pass.rhythmInterval;
 
-    for (let i = 0; i < pass.numCuts; i++) {
-      const time = pass.firstCutTime + i * pass.cutInterval;
-      const frac = pass.numCuts > 1 ? i / (pass.numCuts - 1) : 0.5;
+    for (let i = 0; i < count; i++) {
+      const time = pass.firstCutTime + i * interval;
+      const frac = count > 1 ? i / (count - 1) : 0.5;
       const globalProgress = (pIdx + frac) / totalPasses;
 
       let accent = 1.0;
-      if (pass.numCuts === 2) {
+      if (count === 2) {
         accent = i === 0 ? 1.0 : 0.88;
-      } else if (pass.numCuts >= 4) {
-        if (i === 0 || i === pass.numCuts - 1) {
+      } else if (count >= 4) {
+        if (i === 0 || i === count - 1) {
           accent = 1.0;
         } else if (i % 4 === 0) {
-          accent = 0.95;
+          accent = 0.98;
         } else if (i % 2 === 0) {
-          accent = 0.78;
+          accent = 0.80;
         } else {
-          accent = 0.64;
+          accent = 0.66;
+        }
+        // Subtle rising groove arc across dense precision sweeps to keep momentum gratifying
+        if (pass.numCuts >= 32) {
+          accent = Math.min(1.06, accent * (0.91 + 0.14 * frac));
         }
       }
 
       const pan =
         pass.axis === 'vertical'
-          ? (frac - 0.5) * 1.1
-          : (i % 2 === 0 ? -1 : 1) * 0.14;
+          ? (frac - 0.5) * 1.18
+          : (frac - 0.5) * 0.36 + (i % 2 === 0 ? -1 : 1) * 0.14;
 
       events.push({
         type: 'strike',
@@ -181,8 +186,8 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         round: pass.round,
         axis: pass.axis,
         cutIndex: i,
-        numCuts: pass.numCuts,
-        cutInterval: pass.cutInterval,
+        numCuts: count,
+        cutInterval: interval,
         pan,
         accent,
         globalProgress,
@@ -252,10 +257,17 @@ function pickScaleFrequency(ev: SoundEvent, scale: readonly number[]): number {
     return midiToHz(scale[Math.min(maxIdx, base + step)]);
   }
 
-  const roundBase = Math.min(maxIdx - 5, 3 + (ev.round - 5) * 2 + (ev.axis === 'horizontal' ? 1 : 0));
-  const span = Math.min(maxIdx - Math.max(0, roundBase), 8);
-  const wave = Math.sin(ev.cutIndex * (Math.PI / 2)) * 0.35;
-  const idx = Math.round(Math.max(0, Math.min(maxIdx, Math.max(0, roundBase) + frac * span + wave)));
+  // Keep high-precision rounds (128 / 256) in the sparkling, musical sweet spot
+  // rather than climbing into shrill upper-octave registers.
+  const sweetMaxIdx = Math.max(6, maxIdx - 2);
+  const softRound = ev.round <= 6 ? ev.round : 6 + (ev.round - 6) * 0.35;
+  const roundBase = Math.min(
+    sweetMaxIdx - 6,
+    Math.max(0, Math.round(3 + (softRound - 5) * 1.65) + (ev.axis === 'horizontal' ? 1 : 0)),
+  );
+  const span = Math.min(sweetMaxIdx - roundBase, 7);
+  const wave = Math.sin(ev.cutIndex * (Math.PI / 2)) * 0.42;
+  const idx = Math.round(Math.max(0, Math.min(sweetMaxIdx, roundBase + frac * span + wave)));
   return midiToHz(scale[idx]);
 }
 
@@ -350,112 +362,116 @@ export function triggerSoundEvent(
     return;
   }
 
-  // Smooth strike-rate attenuation (hits/sec) so 15s ultra-fast rolls stay crisp & unclipped
-  // while 45s unhurried passes remain rich and lively across all grid resolutions.
+  // Smooth strike-rate attenuation calibrated across 6–37.7 Hz so monotonic high-speed
+  // crescendos stay crisp, velvety, and unclipped without harsh ear fatigue.
   const strikeHz = ev.numCuts > 1 ? 1 / Math.max(0.003, ev.cutInterval) : 1;
   const densityGain =
-    strikeHz <= 5.5
+    strikeHz <= 6.0
       ? 1.0
-      : Math.max(0.30, Math.min(0.96, 1.28 / Math.pow(strikeHz, 0.27)));
+      : Math.max(0.42, Math.min(0.98, 1.42 / Math.pow(strikeHz, 0.29)));
 
+  // Softly warm upper-band filter brilliance on 128/256 passes while preserving crisp transient punch
+  const hiWarmth = ev.round >= 8 ? 0.80 : ev.round === 7 ? 0.88 : 1.0;
   const masterGain = ev.accent * densityGain;
   const seed = ev.passIndex * 31 + ev.cutIndex * 17;
   const prog = ev.globalProgress;
 
   if (style === 'bamboo') {
-    // 🎋 Bamboo Kalimba & Wind Chime (Default)
+    // Bamboo Kalimba & Wind Chime (Default)
     const freq = pickScaleFrequency(ev, YO_BAMBOO_MIDI);
     const bodyDur = Math.max(0.018, Math.min(0.056, ev.cutInterval * 0.62));
     // Hollow tuned bamboo knock
-    scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.475, bodyDur, 0.28 * masterGain, 'triangle', 0.0007);
-    scheduleNoiseBurst(ctx, target, t0, 2500 + prog * 1800, 5.4, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.34 * masterGain, seed);
+    scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.475, bodyDur, 0.30 * masterGain, 'triangle', 0.0007);
+    scheduleNoiseBurst(ctx, target, t0, (2500 + prog * 1650) * hiWarmth, 5.2, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.35 * masterGain, seed);
     // Plucked kalimba tine + sparkling wind-chime overtones
     const tineDec = Math.max(0.036, Math.min(0.32, ev.cutInterval * 1.55 + 0.038));
     scheduleTone(ctx, target, t0, freq, freq * 0.998, tineDec, 0.31 * masterGain, 'sine', 0.0006);
-    scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.048, tineDec * 0.35), 0.115 * masterGain, 'sine', 0.0004);
-    scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.048 * masterGain, 'sine', 0.0003);
+    scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.048, tineDec * 0.35), 0.11 * hiWarmth * masterGain, 'sine', 0.0004);
+    scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.044 * hiWarmth * masterGain, 'sine', 0.0003);
     return;
   }
 
   if (style === 'crystal') {
-    // 💎 Crystal Candy / Glass Marimba
+    // Crystal Candy / Glass Marimba
     const snapDur = Math.max(0.008, Math.min(0.017, ev.cutInterval * 0.35));
-    scheduleNoiseBurst(ctx, target, t0, 5200 + prog * 2800, 2.2, snapDur, 0.44 * masterGain, seed);
+    scheduleNoiseBurst(ctx, target, t0, (5000 + prog * 2400) * hiWarmth, 2.2, snapDur, 0.43 * masterGain, seed);
     if (ev.cutInterval > 0.095) {
-      scheduleNoiseBurst(ctx, target, t0 + 0.004, 8200, 2.8, 0.011, 0.28 * masterGain, seed + 3);
+      scheduleNoiseBurst(ctx, target, t0 + 0.004, 7800 * hiWarmth, 2.8, 0.011, 0.27 * masterGain, seed + 3);
     }
     const bodyDur = Math.max(0.016, Math.min(0.044, ev.cutInterval * 0.55));
-    scheduleTone(ctx, target, t0 + 0.0018, 290 + prog * 185, 92 + prog * 68, bodyDur, 0.34 * masterGain, 'triangle', 0.0008);
+    scheduleTone(ctx, target, t0 + 0.0018, 290 + prog * 175, 92 + prog * 64, bodyDur, 0.36 * masterGain, 'triangle', 0.0008);
 
     const freq = pickScaleFrequency(ev, CRYSTAL_MAJ9_MIDI);
     const dec = Math.max(0.036, Math.min(0.28, ev.cutInterval * 1.45 + 0.035));
     scheduleTone(ctx, target, t0, freq, freq, dec, 0.30 * masterGain, 'sine', 0.0008);
-    scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.06, dec * 0.42), 0.13 * masterGain, 'sine', 0.0005);
-    scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.025, 0.065 * masterGain, 'sine', 0.0004);
+    scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.06, dec * 0.42), 0.125 * hiWarmth * masterGain, 'sine', 0.0005);
+    scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.025, 0.058 * hiWarmth * masterGain, 'sine', 0.0004);
     return;
   }
 
   if (style === 'mahjong') {
-    // ⌨️ Creamy Custom Keyboard Mahjong Thock
+    // Creamy Custom Keyboard Mahjong Thock
     const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
-    const pitchStep = 1.0 + prog * 0.72 + passFrac * 0.14 + (ev.cutIndex % 4) * 0.025;
+    const softProg = Math.min(prog, 0.78) + Math.max(0, prog - 0.78) * 0.4;
+    const pitchStep = 1.0 + softProg * 0.68 + passFrac * 0.14 + (ev.cutIndex % 4) * 0.025;
     const bodyDur = Math.max(0.015, Math.min(0.048, ev.cutInterval * 0.65));
     // Deep creamy switch bottom-out
-    scheduleTone(ctx, target, t0, 355 * pitchStep, 122 * Math.pow(pitchStep, 0.7), bodyDur, 0.62 * masterGain, 'triangle', 0.0006);
+    scheduleTone(ctx, target, t0, 355 * pitchStep, 122 * Math.pow(pitchStep, 0.7), bodyDur, 0.64 * masterGain, 'triangle', 0.0006);
     // Signature jade-tile / PBT cavity ping
     const cavDur = Math.max(0.011, Math.min(0.029, ev.cutInterval * 0.45));
     scheduleTone(ctx, target, t0, 940 * pitchStep, 760 * pitchStep, cavDur, 0.34 * masterGain, 'sine', 0.0005);
     // Double crisp tactile marble click
-    scheduleNoiseBurst(ctx, target, t0, 3900 + prog * 1900, 2.9, 0.011, 0.48 * masterGain, seed);
-    scheduleNoiseBurst(ctx, target, t0 + 0.0018, 6600, 3.5, 0.007, 0.22 * masterGain, seed + 5);
+    scheduleNoiseBurst(ctx, target, t0, (3800 + softProg * 1750) * hiWarmth, 2.9, 0.011, 0.48 * masterGain, seed);
+    scheduleNoiseBurst(ctx, target, t0 + 0.0018, 6400 * hiWarmth, 3.5, 0.007, 0.22 * masterGain, seed + 5);
     return;
   }
 
   if (style === 'crispy-asmr') {
-    // 🍫 Ultra-Crisp Multi-Grain Chocolate ASMR
+    // Ultra-Crisp Multi-Grain Chocolate ASMR
     const grains = ev.cutInterval > 0.16 ? [0, 0.0028, 0.0068] : ev.cutInterval > 0.065 ? [0, 0.0022] : [0];
     grains.forEach((off, gi) => {
-      const gf = (gi === 0 ? 3100 : gi === 1 ? 5400 : 8100) + prog * 1800;
+      const gf = ((gi === 0 ? 3100 : gi === 1 ? 5200 : 7800) + prog * 1500) * hiWarmth;
       scheduleNoiseBurst(ctx, target, t0 + off, gf, 1.8 + gi * 0.5, 0.013, (0.58 - gi * 0.11) * masterGain, seed + gi * 4);
     });
     const hitT = t0 + (ev.cutInterval > 0.14 ? 0.0055 : 0.001);
     const bodyDur = Math.max(0.016, Math.min(0.058, ev.cutInterval * 0.65));
-    scheduleTone(ctx, target, hitT, 225 + prog * 145, 74 + prog * 55, bodyDur, 0.58 * masterGain, 'triangle', 0.001);
-    scheduleTone(ctx, target, hitT, 640 + prog * 480, 560 + prog * 420, 0.022, 0.18 * masterGain, 'sine', 0.0007);
-    scheduleNoiseBurst(ctx, target, t0, 9200, 4.0, 0.008, 0.14 * masterGain, seed + 9, 'highpass');
+    scheduleTone(ctx, target, hitT, 225 + prog * 135, 74 + prog * 50, bodyDur, 0.60 * masterGain, 'triangle', 0.001);
+    scheduleTone(ctx, target, hitT, (640 + prog * 440) * hiWarmth, (560 + prog * 390) * hiWarmth, 0.022, 0.18 * masterGain, 'sine', 0.0007);
+    scheduleNoiseBurst(ctx, target, t0, 8800 * hiWarmth, 4.0, 0.008, 0.13 * hiWarmth * masterGain, seed + 9, 'highpass');
     return;
   }
 
   if (style === 'bubble') {
-    // 🫧 Bouncy Fizzy Bubble Pop + Sparkling Lydian Pluck
-    const fBase = 360 + prog * 460 + (ev.cutIndex % 4) * 52;
+    // Bouncy Fizzy Bubble Pop + Sparkling Lydian Pluck
+    const softProg = Math.min(prog, 0.80) + Math.max(0, prog - 0.80) * 0.35;
+    const fBase = 360 + softProg * 420 + (ev.cutIndex % 4) * 48;
     const popDur = Math.max(0.011, Math.min(0.028, ev.cutInterval * 0.48));
-    scheduleTone(ctx, target, t0, fBase, fBase * 2.65, popDur, 0.44 * masterGain, 'sine', 0.0005);
-    scheduleNoiseBurst(ctx, target, t0, 5800 + prog * 2400, 3.2, 0.009, 0.34 * masterGain, seed);
+    scheduleTone(ctx, target, t0, fBase, fBase * 2.55, popDur, 0.44 * masterGain, 'sine', 0.0005);
+    scheduleNoiseBurst(ctx, target, t0, (5600 + softProg * 2100) * hiWarmth, 3.2, 0.009, 0.33 * masterGain, seed);
 
     let freq = pickScaleFrequency(ev, BUBBLE_LYDIAN_MIDI);
-    if (ev.accent > 0.94 && ev.cutIndex > 0 && freq * 2 < ctx.sampleRate * 0.42) {
+    if (ev.accent > 0.94 && ev.cutIndex > 0 && ev.round <= 6 && freq * 2 < ctx.sampleRate * 0.42) {
       freq *= 1.5; // playful fifth pop on strong accents
     }
     const pDec = Math.max(0.030, Math.min(0.17, ev.cutInterval * 1.15));
-    scheduleTone(ctx, target, t0, freq, freq, pDec, 0.24 * masterGain, 'triangle', 0.0006);
+    scheduleTone(ctx, target, t0, freq, freq, pDec, 0.25 * masterGain, 'triangle', 0.0006);
     return;
   }
 
-  // 🪵 Original Dry Musical Marimba ('musical')
-  const startFreq = 260 + prog * 220 + (ev.accent > 0.9 ? 25 : 0);
-  const endFreq = 72 + prog * 95;
+  // Original Dry Musical Marimba ('musical')
+  const startFreq = 260 + prog * 205 + (ev.accent > 0.9 ? 25 : 0);
+  const endFreq = 72 + prog * 90;
   const bodyDur = Math.max(0.018, Math.min(0.068, ev.cutInterval * 0.72));
-  scheduleTone(ctx, target, t0, startFreq, endFreq, bodyDur, 0.44 * masterGain, 'triangle', 0.002);
+  scheduleTone(ctx, target, t0, startFreq, endFreq, bodyDur, 0.45 * masterGain, 'triangle', 0.002);
 
   const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
   const snapDur = Math.max(0.009, Math.min(0.032, ev.cutInterval * 0.45));
-  scheduleNoiseBurst(ctx, target, t0, 2200 + prog * 2400 + passFrac * 700, 2.1, snapDur, 0.46 * masterGain, seed);
+  scheduleNoiseBurst(ctx, target, t0, (2200 + prog * 2200 + passFrac * 650) * hiWarmth, 2.1, snapDur, 0.46 * masterGain, seed);
 
   const freq = pickScaleFrequency(ev, C_PENTATONIC_MIDI);
   const toneDecay = Math.max(0.032, Math.min(0.24, ev.cutInterval * 1.35 + 0.026));
-  scheduleTone(ctx, target, t0, freq, freq, toneDecay, 0.28 * masterGain, 'sine', 0.003);
-  scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.055, toneDecay * 0.38), 0.28 * 0.24 * masterGain, 'sine', 0.0018);
+  scheduleTone(ctx, target, t0, freq, freq, toneDecay, 0.29 * masterGain, 'sine', 0.003);
+  scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.055, toneDecay * 0.38), 0.28 * 0.24 * hiWarmth * masterGain, 'sine', 0.0018);
 }
 
 function triggerWhoosh(

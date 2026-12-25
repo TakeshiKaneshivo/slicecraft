@@ -175,17 +175,6 @@
   );
 }
 
-/* Floating HUD pill inside the 3D canvas corner */
-.liquid-hud-pill {
-  background: rgba(255, 255, 255, 0.74);
-  backdrop-filter: blur(14px) saturate(180%);
-  -webkit-backdrop-filter: blur(14px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.92);
-  box-shadow:
-    0 4px 14px rgba(15, 23, 42, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
-}
-
 /* Crystal Liquid Range Slider */
 input[type='range'].studio-slider {
   -webkit-appearance: none;
@@ -245,4 +234,24 @@ input[type='range'].studio-slider::-moz-range-thumb {
     0 3px 10px rgba(79, 70, 229, 0.24),
     0 1px 3px rgba(15, 23, 42, 0.16);
   transition: transform 0.14s ease;
+}
+
+/* Compact slider variant for slim single-row playback capsule */
+input[type='range'].studio-slider-compact::-webkit-slider-runnable-track {
+  height: 4px;
+}
+
+input[type='range'].studio-slider-compact::-webkit-slider-thumb {
+  margin-top: -5px;
+  width: 14px;
+  height: 14px;
+}
+
+input[type='range'].studio-slider-compact::-moz-range-track {
+  height: 4px;
+}
+
+input[type='range'].studio-slider-compact::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
 }

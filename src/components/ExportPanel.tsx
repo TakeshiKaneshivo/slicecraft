@@ -16,9 +16,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getExportDimensions } from '../engine/exporter';
+import { HAND_PRESETS } from '../engine/handAssets';
 import { MATERIAL_PRESETS } from '../engine/slabShader';
 import { SOUND_PRESETS } from '../engine/soundEngine';
 import { TABLE_PRESETS } from '../engine/tableAssets';
+import { MOTION_PRESETS } from '../engine/timeline';
 import {
   DEFAULT_VIDEO_DURATION,
   VIDEO_DURATION_OPTIONS,
@@ -29,9 +31,12 @@ import {
   type ExportProgress,
   type ExportResolution,
   type GridResolution,
+  type HandStyle,
   type KnifeMotionStyle,
+  type MaterialStyle,
   type MotionBlurSamples,
   type SoundStyle,
+  type TableStyle,
   type VideoDuration,
 } from '../engine/types';
 
@@ -132,12 +137,14 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
 
   const activeSoundMeta =
     SOUND_PRESETS.find((s) => s.id === animConfig.soundStyle) ?? SOUND_PRESETS[0];
+  const activeMotionMeta =
+    MOTION_PRESETS.find((m) => m.id === animConfig.motionStyle) ?? MOTION_PRESETS[0];
 
   return (
-    <aside className="order-2 lg:order-1 flex w-full lg:w-[324px] shrink-0 flex-col">
+    <aside className="order-2 lg:order-1 flex w-full lg:w-[296px] shrink-0 flex-col lg:max-h-[calc(100dvh-24px)]">
       <div
         onPointerMove={handleGlassPointerMove}
-        className="liquid-glass rounded-[28px] p-4 flex flex-col gap-3"
+        className="liquid-glass rounded-[24px] p-3.5 flex flex-col gap-2.5 lg:overflow-y-auto"
       >
         {/* Desktop integrated brand bar */}
         <div className="relative z-10 hidden lg:flex items-center justify-between gap-2 pb-0.5">
@@ -263,154 +270,137 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
 
             <div className="liquid-divider" />
 
-            {/* 2. Photorealistic Tabletop Selector + Custom Upload */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <label className="font-medium text-slate-600">高清实景桌面</label>
-                {customTableThumbUrl ? (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => tableFileInputRef.current?.click()}
-                      className="text-[11px] font-medium text-indigo-600 hover:text-indigo-500 disabled:opacity-40 transition"
-                    >
-                      更换自定义
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isExporting}
-                      onClick={onClearCustomTable}
-                      className="inline-flex items-center text-slate-400 hover:text-rose-500 disabled:opacity-40 transition"
-                      title="移除自定义桌面"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-[11px] text-slate-400">支持自定义上传</span>
-                )}
-              </div>
-
-              <div className="liquid-well grid grid-cols-5 gap-1 rounded-xl p-1">
-                {TABLE_PRESETS.map((preset) => {
-                  const active = animConfig.tableStyle === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => onChangeAnimConfig({ tableStyle: preset.id })}
-                      className={`flex flex-col items-center gap-0.5 rounded-lg p-1 transition disabled:opacity-40 ${
-                        active
-                          ? 'liquid-pill-active font-semibold'
-                          : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
-                      }`}
-                      title={preset.label}
-                    >
-                      <img
-                        src={preset.textureUrl}
-                        alt={preset.shortLabel}
-                        className="h-7 w-full rounded-[5px] object-cover shadow-xs"
-                      />
-                      <span className="w-full truncate text-center text-[10px] leading-tight">
-                        {preset.shortLabel}
-                      </span>
-                    </button>
-                  );
-                })}
+            {/* 2. Photorealistic Tabletop Dropdown + Custom Upload */}
+            <div className="flex flex-col gap-1">
+              <label htmlFor="tableStyleSelect" className="text-xs font-medium text-slate-600">
+                高清实景桌面
+              </label>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <select
+                    id="tableStyleSelect"
+                    disabled={isExporting}
+                    value={animConfig.tableStyle}
+                    onChange={(e) => {
+                      const next = e.target.value as TableStyle;
+                      if (next === 'custom' && !customTableThumbUrl) {
+                        tableFileInputRef.current?.click();
+                        return;
+                      }
+                      onChangeAnimConfig({ tableStyle: next });
+                    }}
+                    className="liquid-btn w-full appearance-none rounded-xl py-1.5 pl-2.5 pr-7 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:opacity-40 transition cursor-pointer"
+                  >
+                    {TABLE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                    <option value="custom">
+                      {customTableThumbUrl ? '自定义桌面（已上传）' : '自定义桌面（上传图片）'}
+                    </option>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                </div>
 
                 <button
                   type="button"
                   disabled={isExporting}
-                  onClick={() => {
-                    if (customTableThumbUrl && animConfig.tableStyle !== 'custom') {
-                      onChangeAnimConfig({ tableStyle: 'custom' });
-                    } else {
-                      tableFileInputRef.current?.click();
-                    }
-                  }}
-                  className={`flex flex-col items-center gap-0.5 rounded-lg p-1 transition disabled:opacity-40 ${
-                    animConfig.tableStyle === 'custom' && customTableThumbUrl
-                      ? 'liquid-pill-active font-semibold'
-                      : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
-                  }`}
-                  title="上传自定义桌面图片"
+                  onClick={() => tableFileInputRef.current?.click()}
+                  className="liquid-btn inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:text-indigo-600 disabled:opacity-35 transition"
+                  title={customTableThumbUrl ? '更换自定义桌面图片' : '上传自定义桌面图片'}
                 >
-                  {customTableThumbUrl ? (
-                    <img
-                      src={customTableThumbUrl}
-                      alt="自定义桌面"
-                      className="h-7 w-full rounded-[5px] object-cover shadow-xs"
-                    />
-                  ) : (
-                    <div className="flex h-7 w-full items-center justify-center rounded-[5px] border border-dashed border-slate-400/50 bg-white/40 text-slate-500">
-                      <Upload className="h-3 w-3" />
-                    </div>
-                  )}
-                  <span className="w-full truncate text-center text-[10px] leading-tight">
-                    自定义
-                  </span>
+                  <Upload className="h-3.5 w-3.5 text-indigo-500" />
+                  <span>{customTableThumbUrl ? '更换' : '上传'}</span>
                 </button>
+
+                {customTableThumbUrl && (
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={onClearCustomTable}
+                    className="liquid-btn inline-flex shrink-0 items-center justify-center rounded-xl p-1.5 text-slate-400 hover:text-rose-500 disabled:opacity-35 transition"
+                    title="移除自定义桌面"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* 3. 7 PBR Block Material Styles */}
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium text-slate-600">小方块物理材质</label>
-              <div className="liquid-well grid grid-cols-4 gap-1 rounded-xl p-1">
-                {MATERIAL_PRESETS.map((opt) => {
-                  const active = animConfig.material === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => onChangeAnimConfig({ material: opt.id })}
-                      className={`inline-flex items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] transition disabled:opacity-40 ${
-                        active
-                          ? 'liquid-pill-active font-semibold'
-                          : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
-                      }`}
-                      title={opt.label}
-                    >
-                      <span className="text-[11px] leading-none">{opt.icon}</span>
-                      <span className="truncate">{opt.shortLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 4. Knife Motion Feel */}
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium text-slate-600">切刀动作手感</label>
-              <div className="liquid-well grid grid-cols-3 gap-1 rounded-xl p-1">
-                {(
-                  [
-                    { id: 'dynamic', label: '活人动感*' },
-                    { id: 'gentle', label: '柔和手作' },
-                    { id: 'classic', label: '极简平稳' },
-                  ] as Array<{ id: KnifeMotionStyle; label: string }>
-                ).map((opt) => {
-                  const active = animConfig.motionStyle === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() => onChangeAnimConfig({ motionStyle: opt.id })}
-                      className={`rounded-lg py-1 text-xs transition disabled:opacity-40 ${
-                        active
-                          ? 'liquid-pill-active font-semibold'
-                          : 'border border-transparent text-slate-600 hover:bg-white/55 hover:text-slate-900'
-                      }`}
-                    >
+            {/* 3. 7 PBR Block Material Dropdown */}
+            <div className="flex flex-col gap-1">
+              <label htmlFor="materialStyleSelect" className="text-xs font-medium text-slate-600">
+                小方块物理材质
+              </label>
+              <div className="relative">
+                <select
+                  id="materialStyleSelect"
+                  disabled={isExporting}
+                  value={animConfig.material}
+                  onChange={(e) => {
+                    onChangeAnimConfig({ material: e.target.value as MaterialStyle });
+                  }}
+                  className="liquid-btn w-full appearance-none rounded-xl py-1.5 pl-2.5 pr-7 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:opacity-40 transition cursor-pointer"
+                >
+                  {MATERIAL_PRESETS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
                       {opt.label}
-                    </button>
-                  );
-                })}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
               </div>
+            </div>
+
+            {/* 4. Photorealistic Hand & Real Knife Dropdown */}
+            <div className="flex flex-col gap-1">
+              <label htmlFor="handStyleSelect" className="text-xs font-medium text-slate-600">
+                实拍真手与刀具
+              </label>
+              <div className="relative">
+                <select
+                  id="handStyleSelect"
+                  disabled={isExporting}
+                  value={animConfig.handStyle}
+                  onChange={(e) => {
+                    onChangeAnimConfig({ handStyle: e.target.value as HandStyle });
+                  }}
+                  className="liquid-btn w-full appearance-none rounded-xl py-1.5 pl-2.5 pr-7 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:opacity-40 transition cursor-pointer"
+                >
+                  {HAND_PRESETS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="motionStyleSelect" className="text-xs font-medium text-slate-600">
+                真人切割刀法 <span className="font-normal text-slate-400">· 拉链渐进切缝</span>
+              </label>
+              <div className="relative">
+                <select
+                  id="motionStyleSelect"
+                  disabled={isExporting}
+                  value={animConfig.motionStyle}
+                  onChange={(e) => {
+                    onChangeAnimConfig({ motionStyle: e.target.value as KnifeMotionStyle });
+                  }}
+                  className="liquid-btn w-full appearance-none rounded-xl py-1.5 pl-2.5 pr-7 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:opacity-40 transition cursor-pointer"
+                >
+                  {MOTION_PRESETS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              </div>
+              <p className="text-[10px] text-slate-500 truncate">{activeMotionMeta.desc}</p>
             </div>
 
             {/* 5. Sound Style Dropdown + Instant Audition */}
@@ -433,7 +423,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                   >
                     {SOUND_PRESETS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
-                        {opt.icon} {opt.label}
+                        {opt.label}
                       </option>
                     ))}
                   </select>
