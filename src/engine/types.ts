@@ -1,0 +1,127 @@
+import type * as THREE from 'three';
+
+export type AspectRatio = '1:1' | '9:16';
+export type GridResolution = 64 | 128 | 256;
+export type MaterialStyle = 'chocolate' | 'clay' | 'glossy';
+export type SoundStyle = 'musical' | 'asmr' | 'mute';
+export type MotionBlurSamples = 1 | 4 | 8;
+export type ExportResolution = '1080' | '720';
+export type ExportFps = 30 | 60;
+
+export interface CropRect {
+  /** Normalized top-left X in source image [0, 1] */
+  x: number;
+  /** Normalized top-left Y in source image [0, 1] */
+  y: number;
+  /** Normalized square width relative to source width (aspect-corrected in helper) */
+  sizePx: number;
+  /** Pixel coords on original image for exact extraction */
+  srcX: number;
+  srcY: number;
+}
+
+export interface AnimationConfig {
+  maxGrid: GridResolution;
+  material: MaterialStyle;
+  aspectRatio: AspectRatio;
+  soundStyle: SoundStyle;
+}
+
+export interface ExportConfig {
+  aspectRatio: AspectRatio;
+  resolution: ExportResolution;
+  fps: ExportFps;
+  motionBlur: MotionBlurSamples;
+  bitrateMbps: number;
+}
+
+export interface CutPass {
+  index: number;
+  round: number; // 1..rounds
+  axis: 'vertical' | 'horizontal';
+  colsBefore: number;
+  rowsBefore: number;
+  colsAfter: number;
+  rowsAfter: number;
+  numCuts: number;
+  /** Time when knife finishes arriving / starts pass */
+  startTime: number;
+  /** Time of the first blade strike */
+  firstCutTime: number;
+  /** Interval between consecutive blade strikes in this pass */
+  cutInterval: number;
+  /** Time of the last blade strike */
+  lastCutTime: number;
+  /** End time of this pass (after blade lifts from last cut) */
+  endTime: number;
+  /** Duration of bevel + color opening per cell after strike */
+  splitDuration: number;
+  texBeforeKey: string;
+  texAfterKey: string;
+  /** True for dense passes (16+ cuts) where knife sweeps rapidly close to slab */
+  isSweepMode: boolean;
+}
+
+export interface TimelineSchedule {
+  passes: CutPass[];
+  duration: number;
+  maxGrid: GridResolution;
+  /** Key stage timestamps for quick UI jump buttons */
+  milestones: Array<{ label: string; time: number }>;
+}
+
+export interface TimelineState {
+  time: number;
+  duration: number;
+  activePassIndex: number;
+  isFinished: boolean;
+  axis: 'vertical' | 'horizontal';
+  colsBefore: number;
+  rowsBefore: number;
+  colsAfter: number;
+  rowsAfter: number;
+  texBeforeKey: string;
+  texAfterKey: string;
+  firstCutTime: number;
+  cutInterval: number;
+  splitDuration: number;
+  /** Shader flag: 1 when active pass is in progress, 0 when frozen at final grid */
+  passActive: boolean;
+  /** Current stage label for HUD, e.g. "16×8 → 16×16" */
+  stageLabel: string;
+  /** Knife world transform in slab space (slab is 4x4 on XZ, top at y=0.24) */
+  knife: {
+    x: number;
+    y: number;
+    z: number;
+    /** Rotation around +Y: 0 = vertical cut (handle +Z, tip -Z); +PI/2 = horizontal cut (handle +X, tip -X) */
+    rotY: number;
+    /** Subtle pitch tilt around blade axis when chopping */
+    pitch: number;
+    /** Visibility opacity / exit multiplier [0, 1] */
+    visible: boolean;
+  };
+  /** Subtle organic tabletop camera float offsets */
+  camera: {
+    roll: number;
+    offsetX: number;
+    offsetZ: number;
+    zoomScale: number;
+  };
+}
+
+export interface ImagePyramid {
+  maxGrid: GridResolution;
+  textures: Map<string, THREE.DataTexture>;
+  dispose: () => void;
+}
+
+export interface ExportProgress {
+  phase: 'preparing' | 'rendering' | 'muxing' | 'done' | 'cancelled' | 'error';
+  currentFrame: number;
+  totalFrames: number;
+  elapsedMs: number;
+  etaMs: number;
+  encoderName?: string;
+  errorMessage?: string;
+}
