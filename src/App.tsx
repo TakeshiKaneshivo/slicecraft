@@ -17,13 +17,14 @@ import {
 import { SliceSceneRenderer } from './engine/renderer';
 import { LiveAudioController } from './engine/soundEngine';
 import { buildTimelineSchedule, evaluateTimeline } from './engine/timeline';
-import type {
-  AnimationConfig,
-  CropRect,
-  ExportConfig,
-  ExportProgress,
-  ImagePyramid,
-  SoundStyle,
+import {
+  DEFAULT_VIDEO_DURATION,
+  type AnimationConfig,
+  type CropRect,
+  type ExportConfig,
+  type ExportProgress,
+  type ImagePyramid,
+  type SoundStyle,
 } from './engine/types';
 
 function getPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
@@ -38,6 +39,7 @@ function getPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
 export default function App() {
   const [animConfig, setAnimConfig] = useState<AnimationConfig>({
     maxGrid: 128,
+    durationSec: DEFAULT_VIDEO_DURATION,
     tableStyle: 'oak-craft',
     material: 'chocolate',
     motionStyle: 'dynamic',
@@ -85,11 +87,12 @@ export default function App() {
   const lastSoundStyleRef = useRef<SoundStyle>('bamboo');
 
   const schedule = useMemo(
-    () => buildTimelineSchedule(animConfig.maxGrid),
-    [animConfig.maxGrid],
+    () => buildTimelineSchedule(animConfig.maxGrid, animConfig.durationSec),
+    [animConfig.maxGrid, animConfig.durationSec],
   );
   const scheduleRef = useRef(schedule);
   scheduleRef.current = schedule;
+  const prevScheduleDurationRef = useRef(schedule.duration);
 
   const webCodecsReady = useMemo(() => isWebCodecsSupported(), []);
 
@@ -291,7 +294,15 @@ export default function App() {
 
   // Re-render current frame cleanly & sync audio event list when schedule changes
   useEffect(() => {
-    if (timeRef.current > schedule.duration) {
+    const prevDuration = prevScheduleDurationRef.current;
+    if (prevDuration !== schedule.duration) {
+      const progress =
+        prevDuration > 0 ? Math.max(0, Math.min(1, timeRef.current / prevDuration)) : 0;
+      const mappedTime = progress * schedule.duration;
+      timeRef.current = mappedTime;
+      setCurrentTime(mappedTime);
+      prevScheduleDurationRef.current = schedule.duration;
+    } else if (timeRef.current > schedule.duration) {
       timeRef.current = 0;
       setCurrentTime(0);
     }
@@ -626,7 +637,7 @@ export default function App() {
 
               {/* Top-left crystal HUD badge */}
               <div className="liquid-hud-pill pointer-events-none absolute left-3 top-3 rounded-full px-3 py-1 font-mono text-[11px] font-medium text-slate-900">
-                {animConfig.aspectRatio} · {animConfig.maxGrid}×{animConfig.maxGrid}
+                {animConfig.aspectRatio} · {animConfig.maxGrid}×{animConfig.maxGrid} · {animConfig.durationSec}s
               </div>
 
               {/* Top-right desktop real-time renderer badge */}

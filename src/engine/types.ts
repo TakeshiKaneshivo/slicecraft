@@ -2,6 +2,9 @@ import type * as THREE from 'three';
 
 export type AspectRatio = '1:1' | '9:16';
 export type GridResolution = 64 | 128 | 256;
+export const VIDEO_DURATION_OPTIONS = [15, 20, 25, 30, 35, 40, 45] as const;
+export type VideoDuration = (typeof VIDEO_DURATION_OPTIONS)[number];
+export const DEFAULT_VIDEO_DURATION: VideoDuration = 30;
 export type TableStyle =
   | 'oak-craft'
   | 'walnut-studio'
@@ -43,6 +46,7 @@ export interface CropRect {
 
 export interface AnimationConfig {
   maxGrid: GridResolution;
+  durationSec: VideoDuration;
   tableStyle: TableStyle;
   material: MaterialStyle;
   motionStyle: KnifeMotionStyle;

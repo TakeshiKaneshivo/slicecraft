@@ -191,16 +191,18 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
 
     const next = passes[pIdx + 1];
     if (next) {
+      const gapDur = Math.max(0.02, next.startTime - pass.endTime);
       const gapMid = (pass.endTime + next.startTime) * 0.5;
+      const whooshDur = Math.max(0.075, Math.min(0.22, gapDur * 0.65));
       events.push({
         type: 'whoosh',
-        time: Math.max(0, gapMid - 0.06),
+        time: Math.max(0, gapMid - whooshDur * 0.45),
         passIndex: pIdx,
         round: pass.round,
         axis: pass.axis,
         cutIndex: 0,
         numCuts: 1,
-        cutInterval: next.startTime - pass.endTime,
+        cutInterval: gapDur,
         pan: pass.axis === 'vertical' ? 0.25 : -0.25,
         accent: 0.8,
         globalProgress: (pIdx + 1) / totalPasses,
@@ -348,17 +350,13 @@ export function triggerSoundEvent(
     return;
   }
 
-  // Smooth density attenuation so 64/128-cut sweeps stay sparkling & clean
+  // Smooth strike-rate attenuation (hits/sec) so 15s ultra-fast rolls stay crisp & unclipped
+  // while 45s unhurried passes remain rich and lively across all grid resolutions.
+  const strikeHz = ev.numCuts > 1 ? 1 / Math.max(0.003, ev.cutInterval) : 1;
   const densityGain =
-    ev.numCuts >= 128
-      ? 0.40
-      : ev.numCuts >= 64
-        ? 0.50
-        : ev.numCuts >= 32
-          ? 0.62
-          : ev.numCuts >= 16
-            ? 0.76
-            : 1.0;
+    strikeHz <= 5.5
+      ? 1.0
+      : Math.max(0.30, Math.min(0.96, 1.28 / Math.pow(strikeHz, 0.27)));
 
   const masterGain = ev.accent * densityGain;
   const seed = ev.passIndex * 31 + ev.cutIndex * 17;
@@ -372,7 +370,7 @@ export function triggerSoundEvent(
     scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.475, bodyDur, 0.28 * masterGain, 'triangle', 0.0007);
     scheduleNoiseBurst(ctx, target, t0, 2500 + prog * 1800, 5.4, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.34 * masterGain, seed);
     // Plucked kalimba tine + sparkling wind-chime overtones
-    const tineDec = Math.max(0.055, Math.min(0.32, ev.cutInterval * 1.55 + 0.05));
+    const tineDec = Math.max(0.036, Math.min(0.32, ev.cutInterval * 1.55 + 0.038));
     scheduleTone(ctx, target, t0, freq, freq * 0.998, tineDec, 0.31 * masterGain, 'sine', 0.0006);
     scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.048, tineDec * 0.35), 0.115 * masterGain, 'sine', 0.0004);
     scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.048 * masterGain, 'sine', 0.0003);
@@ -390,7 +388,7 @@ export function triggerSoundEvent(
     scheduleTone(ctx, target, t0 + 0.0018, 290 + prog * 185, 92 + prog * 68, bodyDur, 0.34 * masterGain, 'triangle', 0.0008);
 
     const freq = pickScaleFrequency(ev, CRYSTAL_MAJ9_MIDI);
-    const dec = Math.max(0.055, Math.min(0.28, ev.cutInterval * 1.45 + 0.045));
+    const dec = Math.max(0.036, Math.min(0.28, ev.cutInterval * 1.45 + 0.035));
     scheduleTone(ctx, target, t0, freq, freq, dec, 0.30 * masterGain, 'sine', 0.0008);
     scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.06, dec * 0.42), 0.13 * masterGain, 'sine', 0.0005);
     scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.025, 0.065 * masterGain, 'sine', 0.0004);
@@ -439,7 +437,7 @@ export function triggerSoundEvent(
     if (ev.accent > 0.94 && ev.cutIndex > 0 && freq * 2 < ctx.sampleRate * 0.42) {
       freq *= 1.5; // playful fifth pop on strong accents
     }
-    const pDec = Math.max(0.04, Math.min(0.17, ev.cutInterval * 1.15));
+    const pDec = Math.max(0.030, Math.min(0.17, ev.cutInterval * 1.15));
     scheduleTone(ctx, target, t0, freq, freq, pDec, 0.24 * masterGain, 'triangle', 0.0006);
     return;
   }
@@ -455,7 +453,7 @@ export function triggerSoundEvent(
   scheduleNoiseBurst(ctx, target, t0, 2200 + prog * 2400 + passFrac * 700, 2.1, snapDur, 0.46 * masterGain, seed);
 
   const freq = pickScaleFrequency(ev, C_PENTATONIC_MIDI);
-  const toneDecay = Math.max(0.045, Math.min(0.24, ev.cutInterval * 1.35 + 0.035));
+  const toneDecay = Math.max(0.032, Math.min(0.24, ev.cutInterval * 1.35 + 0.026));
   scheduleTone(ctx, target, t0, freq, freq, toneDecay, 0.28 * masterGain, 'sine', 0.003);
   scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.055, toneDecay * 0.38), 0.28 * 0.24 * masterGain, 'sine', 0.0018);
 }
@@ -467,7 +465,7 @@ function triggerWhoosh(
   gapDur: number,
   style: SoundStyle,
 ): void {
-  const dur = Math.max(0.10, Math.min(0.22, gapDur * 0.65));
+  const dur = Math.max(0.075, Math.min(0.22, gapDur * 0.65));
   const src = ctx.createBufferSource();
   src.buffer = getNoiseBuffer(ctx);
 
@@ -543,7 +541,7 @@ function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal
 }
 
 /**
- * Renders the full 30.00-second stereo AudioBuffer offline with sample-accurate
+ * Renders the full stereo AudioBuffer offline across `schedule.duration` with sample-accurate
  * timing and studio tabletop early reflections for MP4 AAC muxing.
  */
 export async function renderOfflineAudioTrack(

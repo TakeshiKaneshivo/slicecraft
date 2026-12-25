@@ -379,11 +379,18 @@ async function exportViaWebCodecs(args: {
       const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
       const chunkSize = 1024;
 
-      for (let offset = 0; offset < totalSamples; offset += chunkSize) {
+      for (let offset = 0, chunkIdx = 0; offset < totalSamples; offset += chunkSize, chunkIdx++) {
         if (signal.aborted) {
           throw new DOMException('Export cancelled', 'AbortError');
         }
         if (encodeError) throw encodeError;
+
+        while (audioEncoder.encodeQueueSize > 32) {
+          if (signal.aborted) {
+            throw new DOMException('Export cancelled', 'AbortError');
+          }
+          await new Promise((r) => setTimeout(r, 4));
+        }
 
         const count = Math.min(chunkSize, totalSamples - offset);
         const planar = new Float32Array(count * 2);
@@ -400,6 +407,10 @@ async function exportViaWebCodecs(args: {
         });
         audioEncoder.encode(audioData);
         audioData.close();
+
+        if (chunkIdx % 64 === 63) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
 
       await audioEncoder.flush();
@@ -419,7 +430,8 @@ async function exportViaWebCodecs(args: {
 
   const blob = new Blob([target.buffer], { type: 'video/mp4' });
   const ratioTag = exportConfig.aspectRatio === '9:16' ? '9x16' : '1x1';
-  const filename = `slice-pixel-${ratioTag}-${width}x${height}-${fps}fps.mp4`;
+  const durationTag = `${Math.round(schedule.duration)}s`;
+  const filename = `slice-pixel-${ratioTag}-${width}x${height}-${fps}fps-${durationTag}.mp4`;
   const durationMs = performance.now() - startWallMs;
 
   onProgress({
@@ -533,7 +545,8 @@ async function exportViaMediaRecorder(args: {
   const isMp4 = mimeType.includes('mp4');
   const blob = new Blob(chunks, { type: mimeType });
   const ratioTag = exportConfig.aspectRatio === '9:16' ? '9x16' : '1x1';
-  const filename = `slice-pixel-${ratioTag}-${width}x${height}-${fps}fps.${isMp4 ? 'mp4' : 'webm'}`;
+  const durationTag = `${Math.round(schedule.duration)}s`;
+  const filename = `slice-pixel-${ratioTag}-${width}x${height}-${fps}fps-${durationTag}.${isMp4 ? 'mp4' : 'webm'}`;
   const durationMs = performance.now() - startWallMs;
 
   onProgress({

@@ -1,17 +1,17 @@
-import type {
-  CutPass,
-  GridResolution,
-  KnifeMotionStyle,
-  TimelineSchedule,
-  TimelineState,
+import {
+  DEFAULT_VIDEO_DURATION,
+  type CutPass,
+  type GridResolution,
+  type KnifeMotionStyle,
+  type TimelineSchedule,
+  type TimelineState,
+  type VideoDuration,
 } from './types';
 
 export const SLAB_SIZE = 4.0;
 export const SLAB_HALF = SLAB_SIZE / 2;
 export const SLAB_HEIGHT = 0.26;
-export const FIXED_VIDEO_DURATION = 30.0;
-const OUTRO_HOLD_SEC = 1.8;
-const CUTTING_WINDOW_SEC = FIXED_VIDEO_DURATION - OUTRO_HOLD_SEC; // 28.20s
+export const FIXED_VIDEO_DURATION = DEFAULT_VIDEO_DURATION;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -106,8 +106,15 @@ const CALM_ROUND_PROFILES: RoundProfile[] = [
   { passDuration: 2.15, rotateGap: 0.26, splitDuration: 0.06, isSweepMode: true },
 ];
 
-export function buildTimelineSchedule(maxGrid: GridResolution): TimelineSchedule {
+export function buildTimelineSchedule(
+  maxGrid: GridResolution,
+  durationSec: VideoDuration = DEFAULT_VIDEO_DURATION,
+): TimelineSchedule {
   const rounds = Math.round(Math.log2(maxGrid));
+  // Proportional outro hold (6% of total duration, clamped to [1.4s, 2.2s]):
+  // keeps default 30s at exact 1.80s while ensuring >=1.40s headroom for finale chord + reverb tail & knife exit.
+  const outroHoldSec = clamp(durationSec * 0.06, 1.4, 2.2);
+  const cuttingWindowSec = Math.max(1.0, durationSec - outroHoldSec);
 
   let rawCuttingTotal = 0;
   for (let r = 0; r < rounds; r++) {
@@ -115,7 +122,7 @@ export function buildTimelineSchedule(maxGrid: GridResolution): TimelineSchedule
     rawCuttingTotal += profile.passDuration * 2;
     rawCuttingTotal += r < rounds - 1 ? profile.rotateGap * 2 : profile.rotateGap;
   }
-  const timeScale = CUTTING_WINDOW_SEC / rawCuttingTotal;
+  const timeScale = cuttingWindowSec / rawCuttingTotal;
 
   const passes: CutPass[] = [];
   const milestones: Array<{ label: string; time: number }> = [{ label: '1×1', time: 0 }];
@@ -128,7 +135,7 @@ export function buildTimelineSchedule(maxGrid: GridResolution): TimelineSchedule
     const profile = CALM_ROUND_PROFILES[Math.min(r, CALM_ROUND_PROFILES.length - 1)];
     const passDur = profile.passDuration * timeScale;
     const rotateGap = profile.rotateGap * timeScale;
-    const splitDur = profile.splitDuration * Math.min(1.25, Math.max(0.85, timeScale));
+    const baseSplitDur = profile.splitDuration * clamp(timeScale, 0.42, 1.35);
 
     for (let dirIdx = 0; dirIdx < 2; dirIdx++) {
       const axis: 'vertical' | 'horizontal' = dirIdx === 0 ? 'vertical' : 'horizontal';
@@ -161,6 +168,12 @@ export function buildTimelineSchedule(maxGrid: GridResolution): TimelineSchedule
         cutInterval = (lastCutTime - firstCutTime) / (numCuts - 1);
       }
 
+      const isVeryLastPass = r === rounds - 1 && dirIdx === 1;
+      const gapAfterPass = isVeryLastPass ? outroHoldSec : rotateGap;
+      // Guarantee every cell bevel/color split completes strictly before shader handoff to the next pass
+      const availableAfterLastCut = (endTime - lastCutTime) + gapAfterPass;
+      const splitDur = Math.min(baseSplitDur, Math.max(0.015, availableAfterLastCut - 0.014));
+
       passes.push({
         index: passes.length,
         round: r + 1,
@@ -183,18 +196,18 @@ export function buildTimelineSchedule(maxGrid: GridResolution): TimelineSchedule
 
       cols = colsAfter;
       rows = rowsAfter;
-      cursor = endTime + (r === rounds - 1 && dirIdx === 1 ? 0 : rotateGap);
+      cursor = endTime + (isVeryLastPass ? 0 : rotateGap);
     }
 
     const doneTime = r === rounds - 1 ? cursor + 0.15 : cursor - rotateGap * 0.45;
     if (cols === 2 || cols === 8 || cols === 32 || cols === 64 || cols === 128 || cols === 256) {
-      milestones.push({ label: `${cols}×${rows}`, time: Math.min(FIXED_VIDEO_DURATION, doneTime) });
+      milestones.push({ label: `${cols}×${rows}`, time: Math.min(durationSec, doneTime) });
     }
   }
 
   return {
     passes,
-    duration: FIXED_VIDEO_DURATION,
+    duration: durationSec,
     maxGrid,
     milestones,
   };
@@ -492,8 +505,11 @@ export function evaluateTimeline(
     const p = passes[i];
     const next = passes[i + 1];
     const handoffTime = next
-      ? Math.max(p.lastCutTime + p.splitDuration + 0.01, (p.endTime + next.startTime) * 0.5)
-      : p.lastCutTime + p.splitDuration + 0.05;
+      ? Math.min(
+          next.startTime - 0.004,
+          Math.max(p.lastCutTime + p.splitDuration + 0.008, (p.endTime + next.startTime) * 0.5),
+        )
+      : Math.min(schedule.duration, p.lastCutTime + p.splitDuration + 0.05);
 
     if (t < handoffTime) {
       activePassIndex = i;
@@ -570,7 +586,8 @@ export function evaluateTimeline(
   if (!foundSegment) {
     // Outro after last pass: knife glides smoothly off frame with natural wrist lift
     const exitStart = lastPass.endTime;
-    const exitDur = 0.55;
+    const outroWindow = Math.max(0.4, schedule.duration - exitStart);
+    const exitDur = clamp(outroWindow * 0.305, 0.40, 0.68);
     const u = clamp((t - exitStart) / exitDur, 0, 1);
     const from = evaluateKnifeInPass(lastPass, lastPass.endTime, intensity);
     const easeU = smoothstep(u);

@@ -19,17 +19,20 @@ import { getExportDimensions } from '../engine/exporter';
 import { MATERIAL_PRESETS } from '../engine/slabShader';
 import { SOUND_PRESETS } from '../engine/soundEngine';
 import { TABLE_PRESETS } from '../engine/tableAssets';
-import type {
-  AnimationConfig,
-  AspectRatio,
-  ExportConfig,
-  ExportFps,
-  ExportProgress,
-  ExportResolution,
-  GridResolution,
-  KnifeMotionStyle,
-  MotionBlurSamples,
-  SoundStyle,
+import {
+  DEFAULT_VIDEO_DURATION,
+  VIDEO_DURATION_OPTIONS,
+  type AnimationConfig,
+  type AspectRatio,
+  type ExportConfig,
+  type ExportFps,
+  type ExportProgress,
+  type ExportResolution,
+  type GridResolution,
+  type KnifeMotionStyle,
+  type MotionBlurSamples,
+  type SoundStyle,
+  type VideoDuration,
 } from '../engine/types';
 
 interface ExportPanelProps {
@@ -62,6 +65,14 @@ function formatEta(ms: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}m ${s}s`;
+}
+
+function getDurationPaceLabel(sec: VideoDuration): string {
+  if (sec <= 20) return '快节奏';
+  if (sec === 25) return '轻快';
+  if (sec === DEFAULT_VIDEO_DURATION) return '舒缓默认';
+  if (sec === 35) return '从容';
+  return '沉浸慢切';
 }
 
 function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
@@ -503,6 +514,64 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* 7. Video Duration (15s–45s, 5s step, default 30s) */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <label htmlFor="videoDurationSlider" className="font-medium text-slate-600">
+                  视频时长
+                </label>
+                <span className="font-mono font-medium text-indigo-600 whitespace-nowrap">
+                  {animConfig.durationSec}s · {getDurationPaceLabel(animConfig.durationSec)}
+                  <span className="font-normal text-slate-400">
+                    {' '}· {Math.round(animConfig.durationSec * exportConfig.fps)} 帧
+                  </span>
+                </span>
+              </div>
+
+              <div className="liquid-well rounded-xl px-2.5 pt-2 pb-1.5 flex flex-col gap-1.5">
+                <input
+                  id="videoDurationSlider"
+                  type="range"
+                  min={VIDEO_DURATION_OPTIONS[0]}
+                  max={VIDEO_DURATION_OPTIONS[VIDEO_DURATION_OPTIONS.length - 1]}
+                  step={5}
+                  value={animConfig.durationSec}
+                  disabled={isExporting}
+                  onChange={(e) =>
+                    onChangeAnimConfig({
+                      durationSec: Number(e.target.value) as VideoDuration,
+                    })
+                  }
+                  className="studio-slider w-full disabled:opacity-40"
+                />
+                <div className="grid grid-cols-7 gap-0.5">
+                  {VIDEO_DURATION_OPTIONS.map((sec) => {
+                    const active = animConfig.durationSec === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => onChangeAnimConfig({ durationSec: sec })}
+                        className={`rounded-md py-0.5 font-mono text-[10px] leading-tight whitespace-nowrap transition disabled:opacity-40 ${
+                          active
+                            ? 'liquid-pill-active font-semibold'
+                            : 'border border-transparent text-slate-500 hover:bg-white/60 hover:text-slate-900'
+                        }`}
+                        title={
+                          sec === DEFAULT_VIDEO_DURATION
+                            ? `${sec} 秒（默认）`
+                            : `${sec} 秒`
+                        }
+                      >
+                        {sec}s{sec === DEFAULT_VIDEO_DURATION ? '*' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         ) : (
           /* Export Spec Tab */
@@ -530,9 +599,9 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 </span>{' '}
                 ·{' '}
                 <span className="font-mono font-semibold text-slate-900">{exportConfig.fps}fps</span>
-                ，固定舒缓时长{' '}
+                ，视频时长{' '}
                 <span className="font-mono font-semibold text-slate-900">
-                  {durationSec.toFixed(1)}s
+                  {Math.round(durationSec)}s
                 </span>{' '}
                 （共 {Math.round(durationSec * exportConfig.fps)} 帧），同步封装当前落刀音效。
               </p>
@@ -640,7 +709,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 生成并导出 MP4
               </button>
               <div className="text-center font-mono text-[11px] text-slate-500">
-                {dims.width}×{dims.height} · {exportConfig.fps}fps · {exportConfig.motionBlur}× SSAA
+                {dims.width}×{dims.height} · {Math.round(durationSec)}s · {exportConfig.fps}fps · {exportConfig.motionBlur}× SSAA
               </div>
             </>
           ) : (
