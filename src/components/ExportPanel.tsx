@@ -73,11 +73,13 @@ function formatEta(ms: number): string {
 }
 
 function getDurationPaceLabel(sec: VideoDuration): string {
-  if (sec <= 20) return '快节奏';
-  if (sec === 25) return '轻快';
+  if (sec <= 30) return '紧凑快切';
+  if (sec === 35) return '明快';
+  if (sec === 40) return '流畅';
   if (sec === DEFAULT_VIDEO_DURATION) return '舒缓默认';
-  if (sec === 35) return '从容';
-  return '沉浸慢切';
+  if (sec === 50) return '从容';
+  if (sec === 55) return '深度解压';
+  return '超长沉浸';
 }
 
 function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
@@ -505,7 +507,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               </div>
             </div>
 
-            {/* 7. Video Duration (15s–45s, 5s step, default 30s) */}
+            {/* 7. Video Duration (30s–60s, 5s step, default 45s) */}
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <label htmlFor="videoDurationSlider" className="font-medium text-slate-600">

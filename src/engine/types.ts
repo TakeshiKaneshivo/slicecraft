@@ -2,9 +2,9 @@ import type * as THREE from 'three';
 
 export type AspectRatio = '1:1' | '9:16';
 export type GridResolution = 64 | 128 | 256;
-export const VIDEO_DURATION_OPTIONS = [15, 20, 25, 30, 35, 40, 45] as const;
+export const VIDEO_DURATION_OPTIONS = [30, 35, 40, 45, 50, 55, 60] as const;
 export type VideoDuration = (typeof VIDEO_DURATION_OPTIONS)[number];
-export const DEFAULT_VIDEO_DURATION: VideoDuration = 30;
+export const DEFAULT_VIDEO_DURATION: VideoDuration = 45;
 export type TableStyle =
   | 'oak-craft'
   | 'walnut-studio'
@@ -88,6 +88,8 @@ export interface CutPass {
   rhythmCuts: number;
   /** Interval between consecutive rhythmic knife chops & audio strikes (>= cutInterval) */
   rhythmInterval: number;
+  /** Subtle intra-pass accelerando tilt [0..0.055] for dense sweeps (0 for discrete rounds) */
+  rhythmAccel: number;
   /** Time of the last blade strike */
   lastCutTime: number;
   /** End time of this pass (after blade lifts from last cut) */

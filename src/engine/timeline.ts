@@ -106,28 +106,61 @@ interface RoundProfile {
   isSweepMode: boolean;
 }
 
-const CALM_ROUND_PROFILES: RoundProfile[] = [
-  { passDuration: 0.85, rotateGap: 0.34, splitDuration: 0.18, isSweepMode: false },
-  { passDuration: 1.12, rotateGap: 0.32, splitDuration: 0.16, isSweepMode: false },
-  { passDuration: 1.50, rotateGap: 0.30, splitDuration: 0.14, isSweepMode: false },
-  { passDuration: 1.88, rotateGap: 0.27, splitDuration: 0.12, isSweepMode: false },
-  { passDuration: 2.02, rotateGap: 0.25, splitDuration: 0.095, isSweepMode: true },
-  { passDuration: 2.30, rotateGap: 0.25, splitDuration: 0.08, isSweepMode: true },
-  { passDuration: 2.68, rotateGap: 0.25, splitDuration: 0.07, isSweepMode: true },
-  { passDuration: 3.12, rotateGap: 0.25, splitDuration: 0.06, isSweepMode: true },
+// Option A: Front-fast, back-slow pure concave weights calibrated for 30s–60s (default 45s).
+// Increasing passDuration ratios guarantee strictly decreasing acceleration multipliers from R1 to R8,
+// giving brisk opening momentum and luxurious visual & tactile breathing room at 64/128/256 precision.
+const CONCAVE_ROUND_PROFILES: RoundProfile[] = [
+  { passDuration: 0.88, rotateGap: 0.60, splitDuration: 0.17, isSweepMode: false }, // R1 (1 cut)
+  { passDuration: 0.92, rotateGap: 0.54, splitDuration: 0.15, isSweepMode: false }, // R2 (2 cuts)
+  { passDuration: 1.06, rotateGap: 0.48, splitDuration: 0.13, isSweepMode: false }, // R3 (4 cuts)
+  { passDuration: 1.32, rotateGap: 0.42, splitDuration: 0.11, isSweepMode: false }, // R4 (8 cuts)
+  { passDuration: 1.66, rotateGap: 0.37, splitDuration: 0.09, isSweepMode: true },  // R5 (16 cuts)
+  { passDuration: 2.34, rotateGap: 0.33, splitDuration: 0.08, isSweepMode: true },  // R6 (32 cuts)
+  { passDuration: 3.48, rotateGap: 0.30, splitDuration: 0.07, isSweepMode: true },  // R7 (64 cuts)
+  { passDuration: 5.42, rotateGap: 0.28, splitDuration: 0.06, isSweepMode: true },  // R8 (128 cuts)
 ];
 
+const SOFT_CAP_KNEE_HZ = 24.0;
+const MAX_PEAK_RHYTHM_HZ = 37.7;
+const SOFT_CAP_SHAPE_P = 2.8;
+const VH_PASS_TILT = 0.035; // H pass ~7% brisker than V pass -> all 12/14/16 passes strictly accelerate
+
 /**
- * Monotonically increasing rhythmic cadence ceiling (hits/sec) with gently tapering growth slope:
- * Keeps the accelerating climax all the way through 256x256 while capping the peak at 37.7 Hz
- * so 256x256 never spikes into harsh 75–156 Hz buzzing.
+ * C1-smooth concave soft-saturation ceiling:
+ * Identity up to knee (24 Hz), then smoothly bends with strictly positive slope and
+ * strictly decreasing acceleration toward the 37.7 Hz asymptote.
  */
-function getMaxRhythmHz(numCuts: number): number {
-  if (numCuts <= 8) return Infinity;
-  if (numCuts <= 16) return 12.5;
-  if (numCuts <= 32) return 18.5;
-  if (numCuts <= 64) return 27.5;
-  return 37.7;
+export function softCapRhythmHz(
+  rawHz: number,
+  knee = SOFT_CAP_KNEE_HZ,
+  ceiling = MAX_PEAK_RHYTHM_HZ,
+  shapeP = SOFT_CAP_SHAPE_P,
+): number {
+  if (rawHz <= knee) return rawHz;
+  const span = ceiling - knee;
+  const x = rawHz - knee;
+  return knee + span * (1 - Math.pow(1 + x / (shapeP * span), -shapeP));
+}
+
+/**
+ * Maps a strike index within a pass to normalized progress tau in [0, 1].
+ * When accel > 0, early strikes are slightly wider and late strikes slightly tighter
+ * (~11.6% seamless intra-pass accelerando) while keeping exact blade/pan spatial lock.
+ */
+export function mapRhythmStrikeProgress(index: number, count: number, accel: number): number {
+  if (count <= 1) return 0;
+  const s = clamp(index / (count - 1), 0, 1);
+  if (accel <= 1e-6) return s;
+  return clamp(s + accel * s * (1 - s), 0, 1);
+}
+
+/** Analytical inverse of mapRhythmStrikeProgress for phase-locked knife & camera sync. */
+export function unmapRhythmStrikeProgress(tau: number, accel: number): number {
+  const c = clamp(tau, 0, 1);
+  if (accel <= 1e-6) return c;
+  const b = 1 + accel;
+  const disc = Math.max(0, b * b - 4 * accel * c);
+  return clamp((b - Math.sqrt(disc)) / (2 * accel), 0, 1);
 }
 
 export function buildTimelineSchedule(
@@ -135,14 +168,22 @@ export function buildTimelineSchedule(
   durationSec: VideoDuration = DEFAULT_VIDEO_DURATION,
 ): TimelineSchedule {
   const rounds = Math.round(Math.log2(maxGrid));
-  const outroHoldSec = clamp(durationSec * 0.06, 1.4, 2.2);
+  const outroHoldSec = clamp(durationSec * 0.065, 2.0, 3.8);
   const cuttingWindowSec = Math.max(1.0, durationSec - outroHoldSec);
 
+  // Nonlinear duration elasticity anchored at 45s default (-1 at 30s, 0 at 45s, +1 at 60s):
+  // Absorbs extra time gracefully into early/mid breathing room & gaps on 60s while keeping 30s crisp.
+  const durNorm = (durationSec - DEFAULT_VIDEO_DURATION) / 15;
+  const roundWeights: Array<{ pass: number; gap: number; profile: RoundProfile }> = [];
   let rawCuttingTotal = 0;
   for (let r = 0; r < rounds; r++) {
-    const profile = CALM_ROUND_PROFILES[Math.min(r, CALM_ROUND_PROFILES.length - 1)];
-    rawCuttingTotal += profile.passDuration * 2;
-    rawCuttingTotal += r < rounds - 1 ? profile.rotateGap * 2 : profile.rotateGap;
+    const profile = CONCAVE_ROUND_PROFILES[Math.min(r, CONCAVE_ROUND_PROFILES.length - 1)];
+    const pNorm = r / Math.max(1, rounds - 1);
+    const pw = profile.passDuration * (1 + 0.10 * durNorm * (1 - 1.5 * pNorm));
+    const gw = profile.rotateGap * (1 + 0.08 * durNorm);
+    roundWeights.push({ pass: pw, gap: gw, profile });
+    rawCuttingTotal += pw * 2;
+    rawCuttingTotal += r < rounds - 1 ? gw * 2 : gw;
   }
   const timeScale = cuttingWindowSec / rawCuttingTotal;
 
@@ -152,12 +193,13 @@ export function buildTimelineSchedule(
   let cursor = 0.0;
   let cols = 1;
   let rows = 1;
+  let prevPassHz = 0;
 
   for (let r = 0; r < rounds; r++) {
-    const profile = CALM_ROUND_PROFILES[Math.min(r, CALM_ROUND_PROFILES.length - 1)];
-    const passDur = profile.passDuration * timeScale;
-    const rotateGap = profile.rotateGap * timeScale;
-    const baseSplitDur = profile.splitDuration * clamp(timeScale, 0.42, 1.35);
+    const { pass: passWeight, gap: gapWeight, profile } = roundWeights[r];
+    const basePassDur = passWeight * timeScale;
+    const rotateGap = gapWeight * timeScale;
+    const baseSplitDur = profile.splitDuration * clamp(timeScale, 0.45, 1.35);
 
     for (let dirIdx = 0; dirIdx < 2; dirIdx++) {
       const axis: 'vertical' | 'horizontal' = dirIdx === 0 ? 'vertical' : 'horizontal';
@@ -167,6 +209,8 @@ export function buildTimelineSchedule(
       const rowsAfter = axis === 'horizontal' ? rows * 2 : rows;
       const numCuts = axis === 'vertical' ? colsBefore : rowsBefore;
 
+      // V pass takes +3.5%, H pass takes -3.5% (~7% brisker) -> zero same-tempo staircase plateau
+      const passDur = basePassDur * (dirIdx === 0 ? 1 + VH_PASS_TILT : 1 - VH_PASS_TILT);
       const startTime = cursor;
       const endTime = cursor + passDur;
 
@@ -184,20 +228,44 @@ export function buildTimelineSchedule(
         cutInterval = slot;
         lastCutTime = firstCutTime + (numCuts - 1) * cutInterval;
       } else {
-        const margin = Math.min(0.06, passDur * 0.035);
+        const margin = Math.min(0.06, passDur * 0.03);
         firstCutTime = startTime + margin;
         lastCutTime = endTime - margin;
         cutInterval = (lastCutTime - firstCutTime) / (numCuts - 1);
       }
 
+      const sweepSpan = Math.max(0.001, lastCutTime - firstCutTime);
+      const rawHz =
+        numCuts === 1
+          ? 1 / Math.max(0.001, passDur)
+          : !profile.isSweepMode
+            ? numCuts / Math.max(0.001, passDur)
+            : (numCuts - 1) / sweepSpan;
+
       let rhythmCuts = numCuts;
       let rhythmInterval = cutInterval;
-      if (numCuts > 8) {
-        const sweepSpan = Math.max(0.001, lastCutTime - firstCutTime);
-        const maxHz = getMaxRhythmHz(numCuts);
-        const maxAllowedCuts = Math.max(2, Math.floor(sweepSpan * maxHz) + 1);
-        rhythmCuts = Math.min(numCuts, maxAllowedCuts);
+      if (numCuts > 8 && rawHz > SOFT_CAP_KNEE_HZ) {
+        const targetHz = softCapRhythmHz(rawHz);
+        rhythmCuts = Math.min(numCuts, Math.max(2, Math.floor(sweepSpan * targetHz + 1e-6) + 1));
+        // Monotonicity quantization guard: ensure every pass strictly accelerates over the previous
+        while (
+          rhythmCuts < numCuts &&
+          (rhythmCuts - 1) / sweepSpan <= prevPassHz * 1.006 &&
+          rhythmCuts / sweepSpan <= MAX_PEAK_RHYTHM_HZ
+        ) {
+          rhythmCuts++;
+        }
         rhythmInterval = rhythmCuts > 1 ? sweepSpan / (rhythmCuts - 1) : 1.0;
+      }
+
+      const effectiveHz = numCuts === 1 ? rawHz : (rhythmCuts - 1) / sweepSpan;
+      prevPassHz = effectiveHz;
+
+      // Subtle intra-pass accelerando on high-density sweeps, strictly bounded so peak instant Hz <= 37.7 Hz
+      let rhythmAccel = 0;
+      if (profile.isSweepMode && rhythmCuts >= 16) {
+        const maxSafeAccel = Math.max(0, 1 - effectiveHz / MAX_PEAK_RHYTHM_HZ);
+        rhythmAccel = Math.min(0.055, maxSafeAccel);
       }
 
       const isVeryLastPass = r === rounds - 1 && dirIdx === 1;
@@ -219,6 +287,7 @@ export function buildTimelineSchedule(
         cutInterval,
         rhythmCuts,
         rhythmInterval,
+        rhythmAccel,
         lastCutTime,
         endTime,
         splitDuration: splitDur,
@@ -653,12 +722,13 @@ function evaluateKnifeInPass(
     const endCoord = cutIndexToWorldCoord(pass.numCuts - 1, pass.numCuts);
     coord = lerp(startCoord, endCoord, sweepT);
 
-    // Keep vertical knife bounce phase-locked to an integer sub-harmonic of the audio cadence
-    // (<= ~15 Hz visual oscillation) so 27.5–37.7 Hz audio crescendos stay silky with zero 60fps aliasing.
+    // Keep vertical knife bounce phase-locked to the accelerated audio cadence (sub-harmonic <= 15 Hz)
+    // so 20–37.7 Hz crescendos stay silky with zero 60fps aliasing.
     const rhythmHz = pass.rhythmCuts > 1 ? 1 / Math.max(0.005, pass.rhythmInterval) : 1;
     const visualSubDiv = Math.max(1, Math.ceil(rhythmHz / 15));
     const visualCuts = Math.max(2, Math.round((pass.rhythmCuts - 1) / visualSubDiv) + 1);
-    const phase = sweepT * (visualCuts - 1);
+    const rhythmProgress = unmapRhythmStrikeProgress(sweepT, pass.rhythmAccel);
+    const phase = rhythmProgress * (visualCuts - 1);
     const cutIdx = Math.floor(phase);
     const frac = phase - cutIdx;
     const skewed = Math.pow(frac, 0.72);
@@ -741,12 +811,18 @@ function computeRecentImpactPulse(
     if (t > p.lastCutTime + 0.26) continue;
 
     let idx = 0;
+    let tStrike = p.firstCutTime;
     if (p.rhythmCuts > 1) {
-      idx = clamp(Math.floor((t - p.firstCutTime) / p.rhythmInterval), 0, p.rhythmCuts - 1);
+      const span = Math.max(0.001, p.lastCutTime - p.firstCutTime);
+      const tau = clamp((t - p.firstCutTime) / span, 0, 1);
+      const prog = unmapRhythmStrikeProgress(tau, p.rhythmAccel);
+      idx = clamp(Math.floor(prog * (p.rhythmCuts - 1)), 0, p.rhythmCuts - 1);
+      tStrike = p.firstCutTime + mapRhythmStrikeProgress(idx, p.rhythmCuts, p.rhythmAccel) * span;
     }
-    const tStrike = p.firstCutTime + idx * p.rhythmInterval;
     const dt = t - tStrike;
     if (dt >= 0 && dt < 0.24) {
+      const passHz = p.rhythmCuts > 1 ? 1 / Math.max(0.005, p.rhythmInterval) : 1;
+      const highRateCalm = passHz > 18 ? clamp(1 - (passHz - 18) / 36, 0.42, 1) : 1;
       const weight =
         p.numCuts === 1
           ? 1.0
@@ -757,8 +833,8 @@ function computeRecentImpactPulse(
               : p.numCuts === 8
                 ? 0.55
                 : idx % 4 === 0
-                  ? 0.40
-                  : 0.20;
+                  ? 0.36 * highRateCalm
+                  : 0.11 * highRateCalm;
       const pulse = Math.exp(-dt * 22) * weight * styleWeight;
       if (pulse > bestPulse) bestPulse = pulse;
     }

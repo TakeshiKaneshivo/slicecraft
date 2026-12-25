@@ -1,3 +1,4 @@
+import { mapRhythmStrikeProgress } from './timeline';
 import type { CutPass, SoundStyle, TimelineSchedule } from './types';
 
 export interface SoundPresetMeta {
@@ -148,25 +149,48 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
   for (let pIdx = 0; pIdx < totalPasses; pIdx++) {
     const pass: CutPass = passes[pIdx];
     const count = pass.rhythmCuts;
-    const interval = pass.rhythmInterval;
+    const sweepSpan = Math.max(0.001, pass.lastCutTime - pass.firstCutTime);
+
+    const strikeTimes = new Float64Array(count);
+    const strikeFracs = new Float64Array(count);
+    for (let i = 0; i < count; i++) {
+      const tau =
+        count > 1
+          ? mapRhythmStrikeProgress(i, count, pass.rhythmAccel)
+          : 0.5;
+      strikeFracs[i] = tau;
+      strikeTimes[i] = count > 1 ? pass.firstCutTime + tau * sweepSpan : pass.firstCutTime;
+    }
 
     for (let i = 0; i < count; i++) {
-      const time = pass.firstCutTime + i * interval;
-      const frac = count > 1 ? i / (count - 1) : 0.5;
+      const time = strikeTimes[i];
+      const frac = strikeFracs[i];
+      const localInterval =
+        count <= 1
+          ? pass.rhythmInterval
+          : i < count - 1
+            ? Math.max(0.005, strikeTimes[i + 1] - strikeTimes[i])
+            : Math.max(0.005, strikeTimes[i] - strikeTimes[i - 1]);
+      const localHz = count > 1 ? 1 / localInterval : 1;
       const globalProgress = (pIdx + frac) / totalPasses;
 
+      // Anti-buzz hierarchical 4/8-beat accent masking at high speeds (> 16 Hz):
+      // Strong beats carry crisp resonant pulse; interstitial grains become velvety textured shimmer.
+      const hiSpeedRatio = Math.max(0, Math.min(1, (localHz - 16) / 21.7));
       let accent = 1.0;
       if (count === 2) {
         accent = i === 0 ? 1.0 : 0.88;
       } else if (count >= 4) {
         if (i === 0 || i === count - 1) {
+          accent = 1.02;
+        } else if (i % 8 === 0) {
           accent = 1.0;
         } else if (i % 4 === 0) {
-          accent = 0.98;
+          accent = 0.94;
         } else if (i % 2 === 0) {
-          accent = 0.80;
+          accent = 0.78 - 0.14 * hiSpeedRatio;
         } else {
-          accent = 0.66;
+          accent = 0.64 - 0.18 * hiSpeedRatio;
         }
         // Subtle rising groove arc across dense precision sweeps to keep momentum gratifying
         if (pass.numCuts >= 32) {
@@ -174,10 +198,11 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         }
       }
 
+      // Stereo pan tracks exact blade position tau (100% visually locked even with intra-pass accelerando)
       const pan =
         pass.axis === 'vertical'
           ? (frac - 0.5) * 1.18
-          : (frac - 0.5) * 0.36 + (i % 2 === 0 ? -1 : 1) * 0.14;
+          : (frac - 0.5) * 0.40 + (i % 2 === 0 ? -1 : 1) * 0.13;
 
       events.push({
         type: 'strike',
@@ -187,7 +212,7 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         axis: pass.axis,
         cutIndex: i,
         numCuts: count,
-        cutInterval: interval,
+        cutInterval: localInterval,
         pan,
         accent,
         globalProgress,
@@ -257,17 +282,21 @@ function pickScaleFrequency(ev: SoundEvent, scale: readonly number[]): number {
     return midiToHz(scale[Math.min(maxIdx, base + step)]);
   }
 
-  // Keep high-precision rounds (128 / 256) in the sparkling, musical sweet spot
-  // rather than climbing into shrill upper-octave registers.
+  // V/H harmonic alternation in high-precision rounds:
+  // Vertical pass builds steadily upward; Horizontal pass answers with a lifted harmonic arch
+  // inside the sparkling sweet spot (never climbing into shrill upper-octave fatigue).
   const sweetMaxIdx = Math.max(6, maxIdx - 2);
-  const softRound = ev.round <= 6 ? ev.round : 6 + (ev.round - 6) * 0.35;
+  const softRound = ev.round <= 6 ? ev.round : 6 + (ev.round - 6) * 0.38;
   const roundBase = Math.min(
     sweetMaxIdx - 6,
-    Math.max(0, Math.round(3 + (softRound - 5) * 1.65) + (ev.axis === 'horizontal' ? 1 : 0)),
+    Math.max(0, Math.round(3 + (softRound - 5) * 1.55) + (ev.axis === 'horizontal' ? 2 : 0)),
   );
-  const span = Math.min(sweetMaxIdx - roundBase, 7);
-  const wave = Math.sin(ev.cutIndex * (Math.PI / 2)) * 0.42;
-  const idx = Math.round(Math.max(0, Math.min(sweetMaxIdx, roundBase + frac * span + wave)));
+  const span = Math.min(sweetMaxIdx - roundBase, ev.axis === 'horizontal' ? 6 : 7);
+  const arch =
+    ev.axis === 'horizontal'
+      ? Math.pow(frac, 0.86) * span + Math.sin(ev.cutIndex * (Math.PI / 3)) * 0.55
+      : frac * span + Math.sin(ev.cutIndex * (Math.PI / 2)) * 0.42;
+  const idx = Math.round(Math.max(0, Math.min(sweetMaxIdx, roundBase + arch)));
   return midiToHz(scale[idx]);
 }
 
@@ -353,7 +382,7 @@ export function triggerSoundEvent(
   }
 
   if (ev.type === 'whoosh') {
-    triggerWhoosh(ctx, target, t0, ev.cutInterval, style);
+    triggerWhoosh(ctx, target, t0, ev.cutInterval, ev.globalProgress, style);
     return;
   }
 
@@ -362,50 +391,71 @@ export function triggerSoundEvent(
     return;
   }
 
-  // Smooth strike-rate attenuation calibrated across 6–37.7 Hz so monotonic high-speed
-  // crescendos stay crisp, velvety, and unclipped without harsh ear fatigue.
+  // Smooth strike-rate attenuation calibrated across 6–37.7 Hz so long 30s–60s crescendos
+  // stay crisp, velvety, and fatigue-free all the way to the finale.
   const strikeHz = ev.numCuts > 1 ? 1 / Math.max(0.003, ev.cutInterval) : 1;
   const densityGain =
     strikeHz <= 6.0
       ? 1.0
       : Math.max(0.42, Math.min(0.98, 1.42 / Math.pow(strikeHz, 0.29)));
 
-  // Softly warm upper-band filter brilliance on 128/256 passes while preserving crisp transient punch
-  const hiWarmth = ev.round >= 8 ? 0.80 : ev.round === 7 ? 0.88 : 1.0;
-  const masterGain = ev.accent * densityGain;
+  // Frequency-linked spectral tilt: preserves razor-crisp close-mic detail <= 12 Hz,
+  // then smoothly tames 3.5–8 kHz harshness & upper overtones as cadence climbs toward 37.7 Hz.
+  const spectralTilt =
+    strikeHz <= 12.0
+      ? 1.0
+      : Math.max(0.74, Math.min(1.0, 1.0 - ((strikeHz - 12.0) / 25.7) * 0.26));
+  const roundWarmth = ev.round >= 8 ? 0.88 : ev.round === 7 ? 0.94 : 1.0;
+  const hiWarmth = Math.max(0.70, spectralTilt * roundWarmth);
+
+  // Deterministic Round-Robin micro-variation (identical in live preview & offline MP4 export)
+  // eliminates metallic comb-filtering during sustained high-speed runs.
   const seed = ev.passIndex * 31 + ev.cutIndex * 17;
+  const rrRaw = Math.sin(seed * 12.9898 + ev.round * 78.233) * 43758.5453;
+  const rr = (rrRaw - Math.floor(rrRaw)) * 2 - 1; // [-1, 1]
+  const rrFilt = 1 + rr * 0.045;
+  const rrPitch = Math.pow(2, (rr * 5) / 1200); // +/- 5 cents organic breath
+  const qSoft = strikeHz > 16 ? Math.max(0.76, 1 - ((strikeHz - 16) / 22) * 0.22) : 1.0;
+  // On high-speed weak grains, slightly trim low-body tail so strong 4/8 beats punch through clearly
+  const isStrongGrain = ev.accent >= 0.86 || strikeHz <= 16;
+  const grainBodyMul = isStrongGrain ? 1.0 : 0.78;
+  const masterGain = ev.accent * densityGain;
   const prog = ev.globalProgress;
 
   if (style === 'bamboo') {
     // Bamboo Kalimba & Wind Chime (Default)
-    const freq = pickScaleFrequency(ev, YO_BAMBOO_MIDI);
-    const bodyDur = Math.max(0.018, Math.min(0.056, ev.cutInterval * 0.62));
+    const freq = pickScaleFrequency(ev, YO_BAMBOO_MIDI) * rrPitch;
+    const bodyDur = Math.max(0.016, Math.min(0.056, ev.cutInterval * 0.62)) * grainBodyMul;
     // Hollow tuned bamboo knock
     scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.475, bodyDur, 0.30 * masterGain, 'triangle', 0.0007);
-    scheduleNoiseBurst(ctx, target, t0, (2500 + prog * 1650) * hiWarmth, 5.2, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.35 * masterGain, seed);
+    scheduleNoiseBurst(ctx, target, t0, (2500 + prog * 1600) * hiWarmth * rrFilt, 5.2 * qSoft, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.35 * masterGain, seed);
     // Plucked kalimba tine + sparkling wind-chime overtones
-    const tineDec = Math.max(0.036, Math.min(0.32, ev.cutInterval * 1.55 + 0.038));
+    const tineDec = Math.max(0.032, Math.min(0.32, ev.cutInterval * 1.55 + 0.036));
     scheduleTone(ctx, target, t0, freq, freq * 0.998, tineDec, 0.31 * masterGain, 'sine', 0.0006);
-    scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.048, tineDec * 0.35), 0.11 * hiWarmth * masterGain, 'sine', 0.0004);
-    scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.044 * hiWarmth * masterGain, 'sine', 0.0003);
+    scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.046, tineDec * 0.35), 0.105 * hiWarmth * masterGain, 'sine', 0.0004);
+    if (isStrongGrain) {
+      scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.040 * hiWarmth * masterGain, 'sine', 0.0003);
+    }
     return;
   }
 
   if (style === 'crystal') {
     // Crystal Candy / Glass Marimba
     const snapDur = Math.max(0.008, Math.min(0.017, ev.cutInterval * 0.35));
-    scheduleNoiseBurst(ctx, target, t0, (5000 + prog * 2400) * hiWarmth, 2.2, snapDur, 0.43 * masterGain, seed);
+    scheduleNoiseBurst(ctx, target, t0, (4900 + prog * 2300) * hiWarmth * rrFilt, 2.2 * qSoft, snapDur, 0.42 * masterGain, seed);
     if (ev.cutInterval > 0.095) {
-      scheduleNoiseBurst(ctx, target, t0 + 0.004, 7800 * hiWarmth, 2.8, 0.011, 0.27 * masterGain, seed + 3);
+      scheduleNoiseBurst(ctx, target, t0 + 0.004, 7600 * hiWarmth * rrFilt, 2.8 * qSoft, 0.011, 0.26 * masterGain, seed + 3);
     }
-    const bodyDur = Math.max(0.016, Math.min(0.044, ev.cutInterval * 0.55));
-    scheduleTone(ctx, target, t0 + 0.0018, 290 + prog * 175, 92 + prog * 64, bodyDur, 0.36 * masterGain, 'triangle', 0.0008);
+    const bodyDur = Math.max(0.015, Math.min(0.044, ev.cutInterval * 0.55)) * grainBodyMul;
+    scheduleTone(ctx, target, t0 + 0.0018, (290 + prog * 170) * rrPitch, (92 + prog * 62) * rrPitch, bodyDur, 0.36 * masterGain, 'triangle', 0.0008);
 
-    const freq = pickScaleFrequency(ev, CRYSTAL_MAJ9_MIDI);
-    const dec = Math.max(0.036, Math.min(0.28, ev.cutInterval * 1.45 + 0.035));
+    const freq = pickScaleFrequency(ev, CRYSTAL_MAJ9_MIDI) * rrPitch;
+    const dec = Math.max(0.034, Math.min(0.28, ev.cutInterval * 1.45 + 0.034));
     scheduleTone(ctx, target, t0, freq, freq, dec, 0.30 * masterGain, 'sine', 0.0008);
-    scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.06, dec * 0.42), 0.125 * hiWarmth * masterGain, 'sine', 0.0005);
-    scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.025, 0.058 * hiWarmth * masterGain, 'sine', 0.0004);
+    scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.056, dec * 0.42), 0.118 * hiWarmth * masterGain, 'sine', 0.0005);
+    if (isStrongGrain) {
+      scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.024, 0.054 * hiWarmth * masterGain, 'sine', 0.0004);
+    }
     return;
   }
 
@@ -413,16 +463,18 @@ export function triggerSoundEvent(
     // Creamy Custom Keyboard Mahjong Thock
     const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
     const softProg = Math.min(prog, 0.78) + Math.max(0, prog - 0.78) * 0.4;
-    const pitchStep = 1.0 + softProg * 0.68 + passFrac * 0.14 + (ev.cutIndex % 4) * 0.025;
-    const bodyDur = Math.max(0.015, Math.min(0.048, ev.cutInterval * 0.65));
+    const pitchStep = (1.0 + softProg * 0.66 + passFrac * 0.14 + (ev.cutIndex % 4) * 0.024) * rrPitch;
+    const bodyDur = Math.max(0.014, Math.min(0.048, ev.cutInterval * 0.65)) * grainBodyMul;
     // Deep creamy switch bottom-out
     scheduleTone(ctx, target, t0, 355 * pitchStep, 122 * Math.pow(pitchStep, 0.7), bodyDur, 0.64 * masterGain, 'triangle', 0.0006);
     // Signature jade-tile / PBT cavity ping
-    const cavDur = Math.max(0.011, Math.min(0.029, ev.cutInterval * 0.45));
-    scheduleTone(ctx, target, t0, 940 * pitchStep, 760 * pitchStep, cavDur, 0.34 * masterGain, 'sine', 0.0005);
+    const cavDur = Math.max(0.010, Math.min(0.029, ev.cutInterval * 0.45));
+    scheduleTone(ctx, target, t0, 940 * pitchStep, 760 * pitchStep, cavDur, 0.33 * masterGain, 'sine', 0.0005);
     // Double crisp tactile marble click
-    scheduleNoiseBurst(ctx, target, t0, (3800 + softProg * 1750) * hiWarmth, 2.9, 0.011, 0.48 * masterGain, seed);
-    scheduleNoiseBurst(ctx, target, t0 + 0.0018, 6400 * hiWarmth, 3.5, 0.007, 0.22 * masterGain, seed + 5);
+    scheduleNoiseBurst(ctx, target, t0, (3750 + softProg * 1650) * hiWarmth * rrFilt, 2.9 * qSoft, 0.011, 0.47 * masterGain, seed);
+    if (isStrongGrain) {
+      scheduleNoiseBurst(ctx, target, t0 + 0.0018, 6200 * hiWarmth * rrFilt, 3.5 * qSoft, 0.007, 0.21 * masterGain, seed + 5);
+    }
     return;
   }
 
@@ -430,48 +482,52 @@ export function triggerSoundEvent(
     // Ultra-Crisp Multi-Grain Chocolate ASMR
     const grains = ev.cutInterval > 0.16 ? [0, 0.0028, 0.0068] : ev.cutInterval > 0.065 ? [0, 0.0022] : [0];
     grains.forEach((off, gi) => {
-      const gf = ((gi === 0 ? 3100 : gi === 1 ? 5200 : 7800) + prog * 1500) * hiWarmth;
-      scheduleNoiseBurst(ctx, target, t0 + off, gf, 1.8 + gi * 0.5, 0.013, (0.58 - gi * 0.11) * masterGain, seed + gi * 4);
+      const gf = ((gi === 0 ? 3050 : gi === 1 ? 5100 : 7600) + prog * 1450) * hiWarmth * rrFilt;
+      scheduleNoiseBurst(ctx, target, t0 + off, gf, (1.8 + gi * 0.5) * qSoft, 0.013, (0.58 - gi * 0.11) * masterGain, seed + gi * 4);
     });
     const hitT = t0 + (ev.cutInterval > 0.14 ? 0.0055 : 0.001);
-    const bodyDur = Math.max(0.016, Math.min(0.058, ev.cutInterval * 0.65));
-    scheduleTone(ctx, target, hitT, 225 + prog * 135, 74 + prog * 50, bodyDur, 0.60 * masterGain, 'triangle', 0.001);
-    scheduleTone(ctx, target, hitT, (640 + prog * 440) * hiWarmth, (560 + prog * 390) * hiWarmth, 0.022, 0.18 * masterGain, 'sine', 0.0007);
-    scheduleNoiseBurst(ctx, target, t0, 8800 * hiWarmth, 4.0, 0.008, 0.13 * hiWarmth * masterGain, seed + 9, 'highpass');
+    const bodyDur = Math.max(0.015, Math.min(0.058, ev.cutInterval * 0.65)) * grainBodyMul;
+    scheduleTone(ctx, target, hitT, (225 + prog * 130) * rrPitch, (74 + prog * 48) * rrPitch, bodyDur, 0.60 * masterGain, 'triangle', 0.001);
+    scheduleTone(ctx, target, hitT, (640 + prog * 420) * hiWarmth * rrPitch, (560 + prog * 370) * hiWarmth * rrPitch, 0.021, 0.18 * masterGain, 'sine', 0.0007);
+    if (isStrongGrain) {
+      scheduleNoiseBurst(ctx, target, t0, 8600 * hiWarmth * rrFilt, 4.0 * qSoft, 0.008, 0.12 * hiWarmth * masterGain, seed + 9, 'highpass');
+    }
     return;
   }
 
   if (style === 'bubble') {
     // Bouncy Fizzy Bubble Pop + Sparkling Lydian Pluck
     const softProg = Math.min(prog, 0.80) + Math.max(0, prog - 0.80) * 0.35;
-    const fBase = 360 + softProg * 420 + (ev.cutIndex % 4) * 48;
-    const popDur = Math.max(0.011, Math.min(0.028, ev.cutInterval * 0.48));
-    scheduleTone(ctx, target, t0, fBase, fBase * 2.55, popDur, 0.44 * masterGain, 'sine', 0.0005);
-    scheduleNoiseBurst(ctx, target, t0, (5600 + softProg * 2100) * hiWarmth, 3.2, 0.009, 0.33 * masterGain, seed);
+    const fBase = (360 + softProg * 410 + (ev.cutIndex % 4) * 46) * rrPitch;
+    const popDur = Math.max(0.010, Math.min(0.028, ev.cutInterval * 0.48)) * grainBodyMul;
+    scheduleTone(ctx, target, t0, fBase, fBase * 2.52, popDur, 0.44 * masterGain, 'sine', 0.0005);
+    scheduleNoiseBurst(ctx, target, t0, (5500 + softProg * 2000) * hiWarmth * rrFilt, 3.2 * qSoft, 0.009, 0.32 * masterGain, seed);
 
-    let freq = pickScaleFrequency(ev, BUBBLE_LYDIAN_MIDI);
+    let freq = pickScaleFrequency(ev, BUBBLE_LYDIAN_MIDI) * rrPitch;
     if (ev.accent > 0.94 && ev.cutIndex > 0 && ev.round <= 6 && freq * 2 < ctx.sampleRate * 0.42) {
       freq *= 1.5; // playful fifth pop on strong accents
     }
-    const pDec = Math.max(0.030, Math.min(0.17, ev.cutInterval * 1.15));
+    const pDec = Math.max(0.028, Math.min(0.17, ev.cutInterval * 1.15));
     scheduleTone(ctx, target, t0, freq, freq, pDec, 0.25 * masterGain, 'triangle', 0.0006);
     return;
   }
 
   // Original Dry Musical Marimba ('musical')
-  const startFreq = 260 + prog * 205 + (ev.accent > 0.9 ? 25 : 0);
-  const endFreq = 72 + prog * 90;
-  const bodyDur = Math.max(0.018, Math.min(0.068, ev.cutInterval * 0.72));
+  const startFreq = (260 + prog * 200 + (ev.accent > 0.9 ? 25 : 0)) * rrPitch;
+  const endFreq = (72 + prog * 88) * rrPitch;
+  const bodyDur = Math.max(0.016, Math.min(0.068, ev.cutInterval * 0.72)) * grainBodyMul;
   scheduleTone(ctx, target, t0, startFreq, endFreq, bodyDur, 0.45 * masterGain, 'triangle', 0.002);
 
   const passFrac = ev.numCuts > 1 ? ev.cutIndex / (ev.numCuts - 1) : 0.5;
   const snapDur = Math.max(0.009, Math.min(0.032, ev.cutInterval * 0.45));
-  scheduleNoiseBurst(ctx, target, t0, (2200 + prog * 2200 + passFrac * 650) * hiWarmth, 2.1, snapDur, 0.46 * masterGain, seed);
+  scheduleNoiseBurst(ctx, target, t0, (2200 + prog * 2100 + passFrac * 620) * hiWarmth * rrFilt, 2.1 * qSoft, snapDur, 0.45 * masterGain, seed);
 
-  const freq = pickScaleFrequency(ev, C_PENTATONIC_MIDI);
-  const toneDecay = Math.max(0.032, Math.min(0.24, ev.cutInterval * 1.35 + 0.026));
+  const freq = pickScaleFrequency(ev, C_PENTATONIC_MIDI) * rrPitch;
+  const toneDecay = Math.max(0.030, Math.min(0.24, ev.cutInterval * 1.35 + 0.026));
   scheduleTone(ctx, target, t0, freq, freq, toneDecay, 0.29 * masterGain, 'sine', 0.003);
-  scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.055, toneDecay * 0.38), 0.28 * 0.24 * hiWarmth * masterGain, 'sine', 0.0018);
+  if (isStrongGrain) {
+    scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.052, toneDecay * 0.38), 0.28 * 0.22 * hiWarmth * masterGain, 'sine', 0.0018);
+  }
 }
 
 function triggerWhoosh(
@@ -479,21 +535,23 @@ function triggerWhoosh(
   target: AudioNode,
   t0: number,
   gapDur: number,
+  globalProgress: number,
   style: SoundStyle,
 ): void {
-  const dur = Math.max(0.075, Math.min(0.22, gapDur * 0.65));
+  const dur = Math.max(0.070, Math.min(0.21, gapDur * 0.62));
   const src = ctx.createBufferSource();
   src.buffer = getNoiseBuffer(ctx);
 
+  const speedLift = 1 + Math.max(0, Math.min(1, globalProgress)) * 0.24;
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
   bp.Q.setValueAtTime(style === 'bamboo' ? 3.2 : 2.6, t0);
-  bp.frequency.setValueAtTime(style === 'bubble' ? 900 : 680, t0);
-  bp.frequency.exponentialRampToValueAtTime(style === 'crystal' ? 2800 : 2200, t0 + dur * 0.45);
-  bp.frequency.exponentialRampToValueAtTime(880, t0 + dur);
+  bp.frequency.setValueAtTime((style === 'bubble' ? 900 : 680) * speedLift, t0);
+  bp.frequency.exponentialRampToValueAtTime((style === 'crystal' ? 2700 : 2150) * speedLift, t0 + dur * 0.45);
+  bp.frequency.exponentialRampToValueAtTime(860 * speedLift, t0 + dur);
 
   const g = ctx.createGain();
-  const amp = style === 'crispy-asmr' ? 0.14 : 0.10;
+  const amp = (style === 'crispy-asmr' ? 0.135 : 0.095) * (1 - 0.15 * globalProgress);
   g.gain.setValueAtTime(0.0001, t0);
   g.gain.linearRampToValueAtTime(amp, t0 + dur * 0.42);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
@@ -530,6 +588,12 @@ function triggerFinaleChord(
 }
 
 function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal: number) {
+  // Gentle studio warmth high-shelf prevents ear fatigue during 30s–60s rapid ASMR crescendos
+  const warmthShelf = ctx.createBiquadFilter();
+  warmthShelf.type = 'highshelf';
+  warmthShelf.frequency.setValueAtTime(4800, 0);
+  warmthShelf.gain.setValueAtTime(-2.2, 0);
+
   const compressor = ctx.createDynamicsCompressor();
   compressor.threshold.setValueAtTime(-6, 0);
   compressor.knee.setValueAtTime(10, 0);
@@ -539,19 +603,20 @@ function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal
 
   const master = ctx.createGain();
   master.gain.setValueAtTime(outputGainVal, 0);
+  warmthShelf.connect(compressor);
   compressor.connect(master);
   master.connect(ctx.destination);
 
   const inputBus = ctx.createGain();
-  inputBus.connect(compressor);
+  inputBus.connect(warmthShelf);
 
   const wetGain = ctx.createGain();
-  wetGain.gain.setValueAtTime(style === 'musical' ? 0 : 0.19, 0);
+  wetGain.gain.setValueAtTime(style === 'musical' ? 0 : 0.20, 0);
   const convolver = ctx.createConvolver();
   convolver.buffer = getTabletopImpulse(ctx);
   inputBus.connect(convolver);
   convolver.connect(wetGain);
-  wetGain.connect(compressor);
+  wetGain.connect(warmthShelf);
 
   return { inputBus, master, wetGain };
 }
