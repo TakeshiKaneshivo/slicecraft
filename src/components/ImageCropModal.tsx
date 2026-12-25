@@ -11,6 +11,14 @@ interface ImageCropModalProps {
 
 const VIEW_SIZE = 340;
 
+function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * 100;
+  const y = ((e.clientY - rect.top) / rect.height) * 100;
+  e.currentTarget.style.setProperty('--gx', `${x.toFixed(1)}%`);
+  e.currentTarget.style.setProperty('--gy', `${y.toFixed(1)}%`);
+}
+
 export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   image,
   initialCrop,
@@ -118,25 +126,36 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const dispH = imgH * scale;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-2xl border border-neutral-800 bg-neutral-900 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-neutral-800 px-5 py-3.5">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
+      style={{
+        background: 'rgba(241, 245, 255, 0.56)',
+        backdropFilter: 'blur(16px) saturate(175%)',
+        WebkitBackdropFilter: 'blur(16px) saturate(175%)',
+      }}
+    >
+      <div
+        onPointerMove={handleGlassPointerMove}
+        className="liquid-glass w-full max-w-[404px] rounded-[28px] overflow-hidden text-slate-900"
+      >
+        <div className="relative z-10 flex items-center justify-between border-b border-slate-900/8 px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-neutral-100">1:1 底图裁切</h2>
-            <p className="text-xs text-neutral-400">拖拽移动画面，滚轮或滑块调整缩放范围</p>
+            <h2 className="text-sm font-semibold text-slate-900">1:1 底图裁切</h2>
+            <p className="text-xs text-slate-500">拖拽移动画面，滚轮或滑块调整缩放范围</p>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100 transition"
+            className="rounded-full p-1.5 text-slate-500 hover:bg-white/75 hover:text-slate-900 transition"
+            aria-label="关闭"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-4 p-5">
+        <div className="relative z-10 flex flex-col items-center gap-4 p-3 sm:p-5">
           <div
-            className="relative overflow-hidden rounded-xl border-2 border-amber-500/70 bg-neutral-950 select-none touch-none cursor-grab active:cursor-grabbing shadow-inner"
+            className="relative overflow-hidden rounded-2xl border-2 border-white/95 bg-slate-900/5 select-none touch-none cursor-grab active:cursor-grabbing shadow-lg shadow-indigo-950/10 max-w-full"
             style={{ width: VIEW_SIZE, height: VIEW_SIZE }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
@@ -159,13 +178,13 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             {/* Rule-of-thirds overlay */}
             <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
               {Array.from({ length: 9 }).map((_, idx) => (
-                <div key={idx} className="border border-white/15" />
+                <div key={idx} className="border border-white/40" />
               ))}
             </div>
           </div>
 
           <div className="flex w-full items-center gap-3 px-1">
-            <ZoomOut className="h-4 w-4 shrink-0 text-neutral-400" />
+            <ZoomOut className="h-4 w-4 shrink-0 text-slate-500" />
             <input
               type="range"
               min={1}
@@ -175,21 +194,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               onChange={(e) => setZoom(parseFloat(e.target.value))}
               className="studio-slider flex-1"
             />
-            <ZoomIn className="h-4 w-4 shrink-0 text-neutral-400" />
-            <span className="w-11 text-right font-mono text-xs text-neutral-300">
+            <ZoomIn className="h-4 w-4 shrink-0 text-slate-500" />
+            <span className="w-11 text-right font-mono text-xs text-slate-700 tabular-nums">
               {zoom.toFixed(2)}×
             </span>
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-neutral-800 bg-neutral-900/80 px-5 py-3.5">
+        <div className="relative z-10 flex items-center justify-between border-t border-slate-900/8 bg-white/35 px-5 py-3.5">
           <button
             type="button"
             onClick={() => {
               setZoom(1);
               setOffset({ x: 0, y: 0 });
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 transition"
+            className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-white/75 hover:text-slate-900 transition"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             居中重置
@@ -199,14 +218,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-lg border border-neutral-700 px-3.5 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 transition"
+              className="liquid-btn rounded-xl px-3.5 py-1.5 text-xs font-medium text-slate-700 transition"
             >
               取消
             </button>
             <button
               type="button"
               onClick={handleConfirm}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-amber-400 transition"
+              className="liquid-cta inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold active:scale-95 transition"
             >
               <Check className="h-3.5 w-3.5" />
               确认应用

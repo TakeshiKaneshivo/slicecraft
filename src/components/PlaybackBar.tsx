@@ -23,6 +23,14 @@ function formatTime(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`;
 }
 
+function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * 100;
+  const y = ((e.clientY - rect.top) / rect.height) * 100;
+  e.currentTarget.style.setProperty('--gx', `${x.toFixed(1)}%`);
+  e.currentTarget.style.setProperty('--gy', `${y.toFixed(1)}%`);
+}
+
 export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   schedule,
   currentTime,
@@ -37,50 +45,62 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onSeek,
 }) => {
   return (
-    <div className="w-full rounded-xl border border-neutral-800/90 bg-neutral-900/90 px-4 py-3 shadow-lg backdrop-blur">
-      <div className="flex items-center gap-2.5">
+    <div
+      onPointerMove={handleGlassPointerMove}
+      className="liquid-glass w-full rounded-[24px] px-3.5 py-3 sm:px-4"
+    >
+      <div className="relative z-10 flex items-center gap-2 sm:gap-2.5">
         <button
           type="button"
           disabled={disabled}
           onClick={onTogglePlay}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-neutral-950 hover:bg-amber-400 disabled:opacity-40 transition"
+          className="liquid-cta flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full disabled:opacity-40 active:scale-95 transition"
           title={isPlaying ? '暂停' : '播放'}
         >
-          {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
+          {isPlaying ? (
+            <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-current" />
+          ) : (
+            <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-current ml-0.5" />
+          )}
         </button>
 
         <button
           type="button"
           disabled={disabled}
           onClick={onRestart}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-neutral-800 bg-neutral-950 text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-40 transition"
+          className="liquid-btn flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full text-slate-700 hover:text-slate-950 disabled:opacity-40 active:scale-95 transition"
           title="从头播放"
         >
-          <RotateCcw className="h-4 w-4" />
+          <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
         </button>
 
         <button
           type="button"
           disabled={disabled}
           onClick={onToggleMute}
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition disabled:opacity-40 ${
+          className={`flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full border transition active:scale-95 disabled:opacity-40 ${
             isMuted
-              ? 'border-neutral-800 bg-neutral-950 text-neutral-500 hover:text-neutral-200'
+              ? 'border-white/75 bg-white/45 text-slate-400 hover:bg-white/75 hover:text-slate-700'
               : audioUnlocked
-                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
-                : 'border-amber-500/60 bg-amber-500/20 text-amber-200 animate-pulse'
+                ? 'liquid-btn text-indigo-600'
+                : 'border-indigo-300/80 bg-indigo-50/80 text-indigo-600 shadow-sm shadow-indigo-500/20 animate-pulse'
           }`}
           title={isMuted ? '开启切刀音效' : audioUnlocked ? '静音' : '点击解锁声音播放'}
         >
-          {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          {isMuted ? (
+            <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+          ) : (
+            <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+          )}
         </button>
 
-        <div className="flex-1 flex flex-col gap-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-mono text-neutral-300">
-              {formatTime(currentTime)} <span className="text-neutral-500">/ {formatTime(schedule.duration)}</span>
+        <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
+            <span className="whitespace-nowrap font-mono text-[11px] sm:text-xs tabular-nums text-slate-700">
+              {formatTime(currentTime)}
+              <span className="text-slate-400">/{formatTime(schedule.duration)}</span>
             </span>
-            <span className="rounded-md bg-neutral-800/90 px-2 py-0.5 font-mono text-[11px] text-amber-300">
+            <span className="whitespace-nowrap rounded-full border border-white/90 bg-white/75 px-2 sm:px-2.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-medium text-indigo-600 shadow-xs">
               {stageLabel}
             </span>
           </div>
@@ -99,8 +119,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
       </div>
 
       {/* Quick stage jump pills */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-neutral-800/70 pt-2.5">
-        <span className="text-[11px] text-neutral-500 mr-1">快捷跳转:</span>
+      <div className="relative z-10 mt-2.5 flex flex-wrap items-center gap-1 sm:gap-1.5 border-t border-slate-900/8 pt-2.5">
+        <span className="text-[11px] font-medium text-slate-500 mr-0.5">跳转:</span>
         {schedule.milestones.map((m) => {
           const active = Math.abs(currentTime - m.time) < 0.35;
           return (
@@ -109,10 +129,10 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
               type="button"
               disabled={disabled}
               onClick={() => onSeek(m.time)}
-              className={`rounded-md px-2 py-0.5 font-mono text-[11px] transition disabled:opacity-40 ${
+              className={`rounded-full px-2 sm:px-2.5 py-0.5 font-mono text-[11px] transition disabled:opacity-40 ${
                 active
-                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/50'
-                  : 'bg-neutral-800/70 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'
+                  ? 'liquid-pill-active font-semibold'
+                  : 'border border-white/75 bg-white/50 text-slate-600 hover:bg-white/85 hover:text-slate-900'
               }`}
             >
               {m.label}

@@ -268,29 +268,31 @@ export default function App() {
     }
   }, [schedule]);
 
-  // File load handler -> opens 1:1 crop modal (or applies directly if square? Modal lets user confirm/zoom!)
-  const handleSelectFile = useCallback((file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      // Immediately apply center crop so preview updates right away; if non-square, also offer crop modal
-      const isSquare = Math.abs(img.naturalWidth - img.naturalHeight) <= 2;
-      const defaultCrop = getDefaultCenterCrop(img.naturalWidth, img.naturalHeight);
-      if (isSquare) {
-        setCustomImage(img);
-        setCropRect(defaultCrop);
-        rebuildPyramidFromSource(img, defaultCrop, animConfig.maxGrid);
-        timeRef.current = 0;
-        setCurrentTime(0);
-        audioRef.current?.reset(0);
-        setIsPlaying(true);
-      } else {
-        setPendingCropImage(img);
-      }
-    };
-    img.src = url;
-  }, [animConfig.maxGrid, rebuildPyramidFromSource]);
+  // File load handler -> opens 1:1 crop modal for non-square images
+  const handleSelectFile = useCallback(
+    (file: File) => {
+      if (!file.type.startsWith('image/')) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const isSquare = Math.abs(img.naturalWidth - img.naturalHeight) <= 2;
+        const defaultCrop = getDefaultCenterCrop(img.naturalWidth, img.naturalHeight);
+        if (isSquare) {
+          setCustomImage(img);
+          setCropRect(defaultCrop);
+          rebuildPyramidFromSource(img, defaultCrop, animConfig.maxGrid);
+          timeRef.current = 0;
+          setCurrentTime(0);
+          audioRef.current?.reset(0);
+          setIsPlaying(true);
+        } else {
+          setPendingCropImage(img);
+        }
+      };
+      img.src = url;
+    },
+    [animConfig.maxGrid, rebuildPyramidFromSource],
+  );
 
   const handleConfirmCrop = useCallback(
     (newCrop: CropRect) => {
@@ -396,7 +398,6 @@ export default function App() {
       setIsExporting(false);
       isExportingRef.current = false;
       exportAbortRef.current = null;
-      // Restore paused frame cleanly
       const st = sceneRenderer.renderFrame(schedule, timeRef.current, 1, 60);
       setStageLabel(st.stageLabel);
       if (wasPlaying) setIsPlaying(true);
@@ -418,7 +419,7 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col"
+      className="relative min-h-screen text-slate-900 flex flex-col overflow-x-clip"
       onDragOver={(e) => {
         e.preventDefault();
         if (!isExporting) setIsDragOver(true);
@@ -428,73 +429,151 @@ export default function App() {
       }}
       onDrop={handleDrop}
     >
-      {/* Top Studio Header */}
-      <header className="border-b border-neutral-800/80 bg-neutral-950/90 backdrop-blur px-5 py-3">
-        <div className="mx-auto flex max-w-6xl items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400 to-orange-600 text-neutral-950 shadow">
+      {/* Subtle fixed optical prism caustics behind glass panels */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0" aria-hidden="true">
+        <div
+          className="prism-caustic-orb"
+          style={{
+            width: 380,
+            height: 380,
+            left: '-60px',
+            top: '4%',
+            background: 'rgba(125, 211, 252, 0.42)',
+          }}
+        />
+        <div
+          className="prism-caustic-orb"
+          style={{
+            width: 340,
+            height: 340,
+            left: '16%',
+            bottom: '-80px',
+            background: 'rgba(196, 181, 253, 0.34)',
+          }}
+        />
+        <div
+          className="prism-caustic-orb"
+          style={{
+            width: 380,
+            height: 380,
+            right: '-60px',
+            top: '-40px',
+            background: 'rgba(167, 243, 208, 0.34)',
+          }}
+        />
+        <div
+          className="prism-caustic-ring"
+          style={{
+            width: 520,
+            height: 520,
+            left: '-170px',
+            bottom: '-150px',
+            opacity: 0.48,
+          }}
+        />
+      </div>
+
+      {/* Mobile Compact Floating Liquid Glass Header (hidden on desktop where brand sits in left dock) */}
+      <header className="relative z-10 lg:hidden px-4 pt-3.5 pb-0.5">
+        <div className="liquid-glass mx-auto max-w-xl rounded-full px-4 py-2 flex items-center justify-between gap-2.5">
+          <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-indigo-500 to-violet-500 text-white shadow-md shadow-indigo-500/25">
               <Scissors className="h-4 w-4" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold tracking-tight text-white">
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold tracking-tight text-slate-900 truncate">
                 Slice Pixel Studio
               </h1>
-              <p className="text-[11px] text-neutral-400">
-                纯前端 3D 二分切割像素画动画生成器 · 支持 1:1 &amp; 9:16 导出 MP4
-              </p>
             </div>
           </div>
 
-          <div className="hidden sm:flex items-center gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 rounded-full border border-neutral-800 bg-neutral-900 px-2.5 py-1 text-neutral-300">
-              <Sparkles className="h-3 w-3 text-amber-400" />
-              WebGL2 SDF 实时渲染
-            </span>
-            <span
-              className={`rounded-full border px-2.5 py-1 ${
-                webCodecsReady
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-              }`}
-            >
-              {webCodecsReady ? 'WebCodecs H.264 硬件导出就绪' : 'MediaRecorder 兼容模式'}
-            </span>
-          </div>
+          <span
+            className={`relative z-10 shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+              webCodecsReady
+                ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700'
+                : 'border-amber-500/25 bg-amber-500/12 text-amber-700'
+            }`}
+          >
+            {webCodecsReady ? 'H.264 就绪' : '兼容模式'}
+          </span>
         </div>
       </header>
 
-      {/* Main Workspace */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col lg:flex-row items-start justify-center gap-6 px-4 py-5 sm:px-6">
-        {/* Left/Center Canvas Preview & Timeline */}
-        <div className="flex w-full flex-1 flex-col items-center gap-4">
+      {/* Main Workspace:
+          Mobile (< lg): Playback stage on TOP (order-1), Controls panel BELOW (order-2) — preserves original mobile layout
+          Desktop (>= lg): Compact Controls dock on LEFT (lg:order-1), Playback stage on RIGHT (lg:order-2) */}
+      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col lg:flex-row lg:items-center lg:justify-center gap-5 lg:gap-8 px-4 py-4 sm:px-6 lg:py-6">
+        {/* Compact Left Control Dock on Desktop / Bottom Controls on Mobile */}
+        <ExportPanel
+          previewThumbUrl={previewThumbUrl}
+          hasCustomImage={Boolean(customImage)}
+          webCodecsReady={webCodecsReady}
+          animConfig={animConfig}
+          exportConfig={exportConfig}
+          exportProgress={exportProgress}
+          isExporting={isExporting}
+          durationSec={schedule.duration}
+          onSelectFile={handleSelectFile}
+          onOpenCrop={() => {
+            if (customImage) setPendingCropImage(customImage);
+          }}
+          onResetDemo={handleResetDemo}
+          onChangeAnimConfig={(patch) =>
+            setAnimConfig((prev) => ({ ...prev, ...patch }))
+          }
+          onChangeExportConfig={(patch) =>
+            setExportConfig((prev) => ({ ...prev, ...patch }))
+          }
+          onStartExport={handleStartExport}
+          onCancelExport={handleCancelExport}
+        />
+
+        {/* Right Hero Playback Stage on Desktop / Top Stage on Mobile */}
+        <section className="order-1 lg:order-2 flex w-full flex-1 min-w-0 flex-col items-center justify-center gap-3.5">
+          {/* Crystal Glass Bezel around the 3D WebGL Canvas */}
           <div
-            className={`relative flex items-center justify-center overflow-hidden rounded-2xl border bg-neutral-900 shadow-2xl transition-all duration-300 ${
-              isDragOver
-                ? 'border-amber-400 ring-2 ring-amber-400/40'
-                : 'border-neutral-800/90'
+            className={`liquid-stage-frame relative rounded-[28px] p-2.5 transition-all duration-300 ${
+              isDragOver ? 'ring-2 ring-indigo-400/70 shadow-indigo-500/20' : ''
             } ${
               animConfig.aspectRatio === '9:16'
-                ? 'h-[620px] sm:h-[680px] aspect-[9/16]'
-                : 'w-full max-w-[560px] aspect-square'
+                ? 'h-[520px] sm:h-[600px] lg:h-[min(72vh,640px)] aspect-[9/16]'
+                : 'w-full max-w-[540px] lg:max-w-[min(560px,66vh)] aspect-square'
             }`}
           >
-            <canvas
-              ref={canvasRef}
-              className="h-full w-full block object-contain"
-            />
+            <div className="relative h-full w-full overflow-hidden rounded-[20px] bg-[#55341b] shadow-inner">
+              <canvas
+                ref={canvasRef}
+                className="h-full w-full block object-contain"
+              />
 
-            {/* Subtle top-left aspect badge */}
-            <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/55 px-2 py-0.5 font-mono text-[11px] text-neutral-200 backdrop-blur-sm">
-              {animConfig.aspectRatio} · {animConfig.maxGrid}×{animConfig.maxGrid}
-            </div>
-
-            {/* Drag overlay */}
-            {isDragOver && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-neutral-950/80 backdrop-blur-sm">
-                <Upload className="h-8 w-8 text-amber-400" />
-                <p className="text-sm font-semibold text-amber-200">松开替换底图</p>
+              {/* Top-left crystal HUD badge */}
+              <div className="liquid-hud-pill pointer-events-none absolute left-3 top-3 rounded-full px-3 py-1 font-mono text-[11px] font-medium text-slate-900">
+                {animConfig.aspectRatio} · {animConfig.maxGrid}×{animConfig.maxGrid}
               </div>
-            )}
+
+              {/* Top-right desktop real-time renderer badge */}
+              <div className="liquid-hud-pill pointer-events-none hidden lg:inline-flex items-center gap-1.5 absolute right-3 top-3 rounded-full px-3 py-1 text-[11px] font-medium text-slate-800">
+                <Sparkles className="h-3 w-3 text-indigo-500" />
+                WebGL2 实时渲染
+              </div>
+
+              {/* Light Frosted Drag Overlay */}
+              {isDragOver && (
+                <div
+                  className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2"
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.72)',
+                    backdropFilter: 'blur(16px) saturate(180%)',
+                    WebkitBackdropFilter: 'blur(16px) saturate(180%)',
+                  }}
+                >
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-indigo-500 text-white shadow-lg shadow-indigo-500/30">
+                    <Upload className="h-6 w-6" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-900">松开替换底图</p>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="w-full max-w-[560px]">
@@ -517,31 +596,7 @@ export default function App() {
               onSeek={handleSeek}
             />
           </div>
-        </div>
-
-        {/* Right Controls & Export Sidebar */}
-        <ExportPanel
-          previewThumbUrl={previewThumbUrl}
-          hasCustomImage={Boolean(customImage)}
-          animConfig={animConfig}
-          exportConfig={exportConfig}
-          exportProgress={exportProgress}
-          isExporting={isExporting}
-          durationSec={schedule.duration}
-          onSelectFile={handleSelectFile}
-          onOpenCrop={() => {
-            if (customImage) setPendingCropImage(customImage);
-          }}
-          onResetDemo={handleResetDemo}
-          onChangeAnimConfig={(patch) =>
-            setAnimConfig((prev) => ({ ...prev, ...patch }))
-          }
-          onChangeExportConfig={(patch) =>
-            setExportConfig((prev) => ({ ...prev, ...patch }))
-          }
-          onStartExport={handleStartExport}
-          onCancelExport={handleCancelExport}
-        />
+        </section>
       </main>
 
       {/* Interactive 1:1 Crop Modal */}
