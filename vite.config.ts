@@ -5,6 +5,9 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   base: process.env.VITE_BASE_PATH ?? '/',
   plugins: [react(), tailwindcss()],
+  worker: {
+    format: 'es',
+  },
   server: {
     port: 5173,
     host: '127.0.0.1',

@@ -753,6 +753,26 @@ export default function App() {
     const previewDims = measurePreviewDimensions(canvasRef.current, animConfig.aspectRatio);
     previewDimsRef.current = previewDims;
 
+    // On older mobile browsers without WebCodecs VideoEncoder, MediaRecorder needs a gesture-unlocked
+    // AudioContext created synchronously inside this click handler before any async `await`.
+    let primedAudioContext: AudioContext | null = null;
+    if (!isWebCodecsSupported() && animConfig.soundStyle !== 'mute' && typeof window !== 'undefined') {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        try {
+          primedAudioContext = new AudioCtx();
+          if (primedAudioContext.state === 'suspended') {
+            void primedAudioContext.resume().catch(() => {});
+          }
+        } catch {
+          primedAudioContext = null;
+        }
+      }
+    }
+
+    let handedOffAudioContext = false;
     try {
       // Ensure the default photographic portrait has replaced the temporary sync placeholder before export
       if (!hasCustomImageRef.current && defaultDemoPromiseRef.current) {
@@ -762,6 +782,7 @@ export default function App() {
         throw new DOMException('Export cancelled', 'AbortError');
       }
 
+      handedOffAudioContext = true;
       const result = await exportSliceVideo({
         sceneRenderer,
         croppedCanvas: croppedCanvasRef.current,
@@ -771,6 +792,7 @@ export default function App() {
         turnMode: animConfig.turnMode,
         previewWidth: previewDims.width,
         previewHeight: previewDims.height,
+        primedAudioContext,
         signal: abortController.signal,
         onProgress: (p) => setExportProgress(p),
       });
@@ -793,6 +815,13 @@ export default function App() {
         });
       }
     } finally {
+      if (primedAudioContext && !handedOffAudioContext) {
+        try {
+          void primedAudioContext.close();
+        } catch {
+          // ignore close errors
+        }
+      }
       setIsExporting(false);
       isExportingRef.current = false;
       exportAbortRef.current = null;
@@ -1072,8 +1101,8 @@ export default function App() {
               {Math.round(perfOverlay.totalFrames / Math.max(0.001, perfOverlay.totalMs / 1000))} fps)
             </div>
             <div className="text-slate-300">
-              prep {Math.round(perfOverlay.prepareMs)}ms · audio {Math.round(perfOverlay.audioSynthMs)}ms ·
-              mux {Math.round(perfOverlay.flushMuxMs)}ms
+              prep {Math.round(perfOverlay.prepareMs)}ms · audio {Math.round(perfOverlay.audioSynthMs)}ms (
+              {perfOverlay.audioBackend}) · mux {Math.round(perfOverlay.flushMuxMs)}ms
             </div>
             <div className="text-slate-300">
               render {Math.round(perfOverlay.renderMs)}ms · vf {Math.round(perfOverlay.videoFrameMs)}ms ·

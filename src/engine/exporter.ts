@@ -18,6 +18,7 @@ import { renderOfflineAudioTrack } from './soundEngine';
 import { CUSTOM_TABLE_PBR, loadPresetTableImage } from './tableAssets';
 import { evaluateShutterProbe, type EvaluateTimelineOptions } from './timeline';
 import type {
+  ExportAudioBackend,
   ExportConfig,
   ExportPerfBreakdown,
   ExportProgress,
@@ -30,11 +31,8 @@ import type {
 import {
   buildExportFilename,
   computeExportBitrate,
-  createBoundedAudioMuxCallback,
   createFastYield,
-  encodeAudioPcmToMuxer,
-  encodeMinimalSilentAudio,
-  findSupportedAudioConfig,
+  encodeAndMuxAudioPcm,
   findSupportedVideoConfig,
   formatEncoderLabel,
   getExportDimensions,
@@ -44,7 +42,10 @@ import {
   getWorkerCountOverride,
   isPerfDiagnosticsEnabled,
   isWebCodecsSupported,
+  resolveExportAudioPlan,
   waitForEncoderDrain,
+  type EncodedAudioMuxResult,
+  type ExportAudioPlan,
   type ProbedVideoConfig,
 } from './webCodecsCore';
 
@@ -62,6 +63,7 @@ export interface ExportResult {
   usedWorker: boolean;
   isHardware: boolean;
   hasAudio: boolean;
+  audioBackend: ExportAudioBackend;
   perf?: ExportPerfBreakdown;
 }
 
@@ -493,7 +495,7 @@ async function exportViaMultiWorker(args: {
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   probedVideo: ProbedVideoConfig;
-  audioConfig: AudioEncoderConfig | null;
+  audioPlan: ExportAudioPlan | null;
   audioPromise: Promise<AudioBuffer | null>;
   getAudioSynthMs: () => number;
   workerCount: number;
@@ -507,7 +509,7 @@ async function exportViaMultiWorker(args: {
     schedule,
     exportConfig,
     probedVideo,
-    audioConfig,
+    audioPlan,
     audioPromise,
     getAudioSynthMs,
     workerCount,
@@ -571,12 +573,16 @@ async function exportViaMultiWorker(args: {
   }
 
   const { config: encoderConfig, isHardware } = probedVideo;
-  const willMuxAudio = Boolean(audioConfig);
-  const encoderLabel = formatEncoderLabel(encoderConfig.codec, isHardware, willMuxAudio, true);
+  const willMuxAudio = Boolean(audioPlan);
+  const encoderLabel = formatEncoderLabel(
+    encoderConfig.codec,
+    isHardware,
+    willMuxAudio,
+    true,
+    audioPlan?.backend,
+  );
 
   const localAbort = new AbortController();
-  let audioEncodeError: Error | null = null;
-  let audioEncoder: AudioEncoder | null = null;
   const workers: Worker[] = [];
   const terminatedWorkers = new Set<Worker>();
 
@@ -651,54 +657,42 @@ async function exportViaMultiWorker(args: {
         height,
       },
       audio:
-        willMuxAudio && audioConfig
+        willMuxAudio && audioPlan
           ? {
               codec: 'aac',
-              numberOfChannels: audioConfig.numberOfChannels,
-              sampleRate: audioConfig.sampleRate,
+              numberOfChannels: audioPlan.numberOfChannels,
+              sampleRate: audioPlan.sampleRate,
             }
           : undefined,
       fastStart: 'in-memory',
       firstTimestampBehavior: 'offset',
     });
 
-    if (willMuxAudio && audioConfig) {
-      const maxDurationUs = Math.round(schedule.duration * 1_000_000);
-      audioEncoder = new AudioEncoder({
-        output: createBoundedAudioMuxCallback(muxer, maxDurationUs, audioConfig.sampleRate),
-        error: (err) => {
-          audioEncodeError = err instanceof Error ? err : new Error(String(err));
-          localAbort.abort();
-        },
-      });
-      audioEncoder.configure(audioConfig);
-    }
-
-    const encodeAudioTask: Promise<boolean> =
-      audioEncoder && audioConfig
-        ? audioPromise.then(async (audioBuffer) => {
+    const maxDurationUs = Math.round(schedule.duration * 1_000_000);
+    const encodeAudioTask: Promise<EncodedAudioMuxResult> =
+      willMuxAudio && audioPlan
+        ? audioPromise.then((audioBuffer) => {
             if (signal.aborted || localAbort.signal.aborted) {
               throw new DOMException('Export cancelled', 'AbortError');
             }
-            if (audioEncodeError) throw audioEncodeError;
-            if (!audioBuffer) {
-              await encodeMinimalSilentAudio(audioEncoder!, audioConfig.sampleRate);
-              return false;
-            }
-            const ch0 = audioBuffer.getChannelData(0);
-            const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-            await encodeAudioPcmToMuxer({
-              audioEncoder: audioEncoder!,
+            const ch0 = audioBuffer ? audioBuffer.getChannelData(0) : null;
+            const ch1 = audioBuffer
+              ? audioBuffer.numberOfChannels > 1
+                ? audioBuffer.getChannelData(1)
+                : ch0
+              : null;
+            return encodeAndMuxAudioPcm({
+              muxer,
+              audioPlan,
               ch0,
               ch1,
-              sampleRate: audioBuffer.sampleRate,
-              getEncodeError: () => audioEncodeError,
+              sourceSampleRate: audioBuffer?.sampleRate ?? 0,
+              maxDurationUs,
               signal: localAbort.signal,
               isAborted: () => signal.aborted || localAbort.signal.aborted,
             });
-            return true;
           })
-        : Promise.resolve(false);
+        : Promise.resolve({ hasAudio: false, actualBackend: 'none' });
     encodeAudioTask.catch(() => {});
 
     try {
@@ -735,7 +729,6 @@ async function exportViaMultiWorker(args: {
         if (settled) return;
         settled = true;
         signal.removeEventListener('abort', handleAbort);
-        localAbort.signal.removeEventListener('abort', handleLocalAbort);
         localAbort.abort();
         closeUntransferredBundles();
         terminateAllWorkers(gracefulCancel);
@@ -746,20 +739,7 @@ async function exportViaMultiWorker(args: {
         failAll(new DOMException('Export cancelled', 'AbortError'), true);
       };
 
-      // Abort all video segment workers immediately if main-thread AudioEncoder fails
-      const handleLocalAbort = () => {
-        if (audioEncodeError) {
-          failAll(audioEncodeError, true);
-        }
-      };
-
       signal.addEventListener('abort', handleAbort, { once: true });
-      localAbort.signal.addEventListener('abort', handleLocalAbort, { once: true });
-
-      if (audioEncodeError) {
-        failAll(audioEncodeError, true);
-        return;
-      }
 
       const reportAggregatedProgress = (force = false) => {
         const now = performance.now();
@@ -794,6 +774,7 @@ async function exportViaMultiWorker(args: {
           encoderName: encoderLabel,
           encoderCodec: encoderConfig.codec,
           encoderHasAudio: willMuxAudio,
+          encoderAudioBackend: audioPlan?.backend ?? 'none',
         });
       };
 
@@ -831,7 +812,6 @@ async function exportViaMultiWorker(args: {
             if (doneCount === actualWorkers) {
               settled = true;
               signal.removeEventListener('abort', handleAbort);
-              localAbort.signal.removeEventListener('abort', handleLocalAbort);
               terminateAllWorkers(false);
               resolve(completedResults as CompletedSegmentData[]);
             }
@@ -870,7 +850,7 @@ async function exportViaMultiWorker(args: {
           schedule,
           exportConfig,
           probedVideo,
-          audioConfig: null,
+          audioPlan: null,
           scene: sceneSnapshot,
           sourceRgba: bundle.sourceRgba,
           preloadedAssets: bundle.preloadedAssets,
@@ -936,6 +916,7 @@ async function exportViaMultiWorker(args: {
       encoderName: encoderLabel,
       encoderCodec: encoderConfig.codec,
       encoderHasAudio: willMuxAudio,
+      encoderAudioBackend: audioPlan?.backend ?? 'none',
     });
 
     const tMux0 = performance.now();
@@ -978,8 +959,9 @@ async function exportViaMultiWorker(args: {
       }
     }
 
-    const hasAudioEncoded = await encodeAudioTask;
-    if (audioEncodeError) throw audioEncodeError;
+    const audioResult = await encodeAudioTask;
+    const hasAudioEncoded = audioResult.hasAudio;
+    const actualAudioBackend = audioResult.actualBackend;
     if (signal.aborted) {
       throw new DOMException('Export cancelled', 'AbortError');
     }
@@ -988,7 +970,13 @@ async function exportViaMultiWorker(args: {
     const muxElapsedMs = performance.now() - tMux0;
     const durationMs = performance.now() - startWallMs;
     const finalFps = Math.round(totalFrames / Math.max(0.001, durationMs / 1000));
-    const finalLabel = formatEncoderLabel(encoderConfig.codec, isHardware, hasAudioEncoded, true);
+    const finalLabel = formatEncoderLabel(
+      encoderConfig.codec,
+      isHardware,
+      hasAudioEncoded,
+      true,
+      actualAudioBackend,
+    );
 
     const segmentPerfs: ExportSegmentPerf[] = allSegments.map((seg) => ({
       index: seg.segmentIndex,
@@ -1014,6 +1002,8 @@ async function exportViaMultiWorker(args: {
       isMobileDevice: hints.isMobileDevice,
       isHardware,
       encoderCodec: encoderConfig.codec,
+      hasAudio: hasAudioEncoded,
+      audioBackend: actualAudioBackend,
       totalMs: roundMs(durationMs),
       prepareMs: roundMs(
         prepareWallDoneMs -
@@ -1043,6 +1033,7 @@ async function exportViaMultiWorker(args: {
       encoderName: finalLabel,
       encoderCodec: encoderConfig.codec,
       encoderHasAudio: hasAudioEncoded,
+      encoderAudioBackend: actualAudioBackend,
       perf,
     });
 
@@ -1058,18 +1049,12 @@ async function exportViaMultiWorker(args: {
       usedWorker: true,
       isHardware,
       hasAudio: hasAudioEncoded,
+      audioBackend: actualAudioBackend,
       perf,
     };
   } finally {
     localAbort.abort();
     closeUntransferredBundles();
-    if (audioEncoder && audioEncoder.state !== 'closed') {
-      try {
-        audioEncoder.close();
-      } catch {
-        // ignore
-      }
-    }
   }
 }
 
@@ -1092,7 +1077,7 @@ async function exportViaWorker(args: {
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   probedVideo: ProbedVideoConfig;
-  audioConfig: AudioEncoderConfig | null;
+  audioPlan: ExportAudioPlan | null;
   audioPromise: Promise<AudioBuffer | null>;
   getAudioSynthMs: () => number;
   startWallMs: number;
@@ -1105,7 +1090,7 @@ async function exportViaWorker(args: {
     schedule,
     exportConfig,
     probedVideo,
-    audioConfig,
+    audioPlan,
     audioPromise,
     getAudioSynthMs,
     startWallMs,
@@ -1226,6 +1211,8 @@ async function exportViaWorker(args: {
           isMobileDevice: hints.isMobileDevice,
           isHardware: msg.isHardware,
           encoderCodec: msg.encoderCodec,
+          hasAudio: msg.hasAudio,
+          audioBackend: msg.audioBackend,
           totalMs: roundMs(totalDurationMs),
           prepareMs: roundMs(mainPrepareMs + msg.perf.prepareMs),
           audioSynthMs: roundMs(getAudioSynthMs()),
@@ -1249,6 +1236,7 @@ async function exportViaWorker(args: {
           encoderName: msg.encoderName,
           encoderCodec: msg.encoderCodec,
           encoderHasAudio: msg.hasAudio,
+          encoderAudioBackend: msg.audioBackend,
           perf,
         });
         cleanup();
@@ -1264,6 +1252,7 @@ async function exportViaWorker(args: {
           usedWorker: true,
           isHardware: msg.isHardware,
           hasAudio: msg.hasAudio,
+          audioBackend: msg.audioBackend,
           perf,
         });
       }
@@ -1283,7 +1272,7 @@ async function exportViaWorker(args: {
       schedule,
       exportConfig,
       probedVideo,
-      audioConfig,
+      audioPlan,
       scene: sceneRenderer.getSceneConfigSnapshot(),
       sourceRgba,
       preloadedAssets,
@@ -1303,7 +1292,7 @@ async function exportViaWorker(args: {
       return;
     }
 
-    if (audioConfig) {
+    if (audioPlan) {
       void audioPromise.then((buf) => {
         if (settled) return;
         try {
@@ -1344,6 +1333,7 @@ export async function exportSliceVideo(params: {
   turnMode?: TurnMode;
   previewWidth: number;
   previewHeight: number;
+  primedAudioContext?: AudioContext | null;
   signal: AbortSignal;
   onProgress: (p: ExportProgress) => void;
 }): Promise<ExportResult> {
@@ -1356,6 +1346,7 @@ export async function exportSliceVideo(params: {
     turnMode,
     previewWidth,
     previewHeight,
+    primedAudioContext = null,
     signal,
     onProgress,
   } = params;
@@ -1380,12 +1371,13 @@ export async function exportSliceVideo(params: {
   });
 
   const wakeLock = acquireExportWakeLock();
+  let primedCtxConsumed = false;
 
   try {
-    // Probe video & audio configs and await scene textures in parallel
-    const [probedVideo, audioConfig] = await Promise.all([
+    // Probe video & audio plans (native WebCodecs AAC -> lazy WASM AAC-LC fallback) and await textures in parallel
+    const [probedVideo, audioPlan] = await Promise.all([
       findSupportedVideoConfig(width, height, fps, bitrate),
-      soundStyle !== 'mute' ? findSupportedAudioConfig() : Promise.resolve(null),
+      resolveExportAudioPlan(soundStyle),
       sceneRenderer.waitForAssetsReady(),
     ]);
 
@@ -1394,11 +1386,10 @@ export async function exportSliceVideo(params: {
     }
 
     // Launch offline stereo audio synthesis immediately in parallel with GPU video rendering!
-    // Also synthesize audio for the MediaRecorder fallback when soundStyle !== 'mute'.
-    const activeAudioConfig = probedVideo && soundStyle !== 'mute' ? audioConfig : null;
-    const shouldSynthesizeAudio =
-      soundStyle !== 'mute' && (Boolean(activeAudioConfig) || !probedVideo);
-    const audioSampleRate = activeAudioConfig?.sampleRate ?? 48000;
+    // Always synthesize whenever soundStyle !== 'mute' across native WebCodecs, WASM AAC, and MediaRecorder.
+    const activeAudioPlan = probedVideo && soundStyle !== 'mute' ? audioPlan : null;
+    const shouldSynthesizeAudio = soundStyle !== 'mute';
+    const audioSampleRate = activeAudioPlan?.sampleRate ?? 48000;
     let audioSynthMs = 0;
     const audioPromise: Promise<AudioBuffer | null> = shouldSynthesizeAudio
       ? (() => {
@@ -1408,8 +1399,9 @@ export async function exportSliceVideo(params: {
               audioSynthMs = performance.now() - tAudio0;
               return buf;
             })
-            .catch(() => {
+            .catch((err) => {
               audioSynthMs = performance.now() - tAudio0;
+              console.warn('[SliceAudio] Offline audio render failed:', err);
               return null;
             });
         })()
@@ -1443,7 +1435,7 @@ export async function exportSliceVideo(params: {
             schedule,
             exportConfig,
             probedVideo,
-            audioConfig: activeAudioConfig,
+            audioPlan: activeAudioPlan,
             audioPromise,
             getAudioSynthMs,
             workerCount: targetWorkers,
@@ -1476,7 +1468,7 @@ export async function exportSliceVideo(params: {
           schedule,
           exportConfig,
           probedVideo,
-          audioConfig: activeAudioConfig,
+          audioPlan: activeAudioPlan,
           audioPromise,
           getAudioSynthMs,
           startWallMs,
@@ -1513,7 +1505,7 @@ export async function exportSliceVideo(params: {
           schedule,
           exportConfig,
           probedVideo,
-          audioConfig: activeAudioConfig,
+          audioPlan: activeAudioPlan,
           audioPromise,
           getAudioSynthMs,
           width,
@@ -1526,11 +1518,13 @@ export async function exportSliceVideo(params: {
         });
       }
 
+      primedCtxConsumed = true;
       return await exportViaMediaRecorder({
         sceneRenderer,
         schedule,
         exportConfig,
         audioPromise,
+        primedAudioContext,
         getAudioSynthMs,
         bitrate,
         width,
@@ -1547,6 +1541,13 @@ export async function exportSliceVideo(params: {
       sceneRenderer.resize(previewWidth, previewHeight, exportConfig.aspectRatio);
     }
   } finally {
+    if (primedAudioContext && !primedCtxConsumed) {
+      try {
+        void primedAudioContext.close();
+      } catch {
+        // ignore close errors
+      }
+    }
     wakeLock.release();
   }
 }
@@ -1556,7 +1557,7 @@ async function exportViaWebCodecs(args: {
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   probedVideo: ProbedVideoConfig;
-  audioConfig: AudioEncoderConfig | null;
+  audioPlan: ExportAudioPlan | null;
   audioPromise: Promise<AudioBuffer | null>;
   getAudioSynthMs: () => number;
   width: number;
@@ -1572,7 +1573,7 @@ async function exportViaWebCodecs(args: {
     schedule,
     exportConfig,
     probedVideo,
-    audioConfig,
+    audioPlan,
     audioPromise,
     getAudioSynthMs,
     width,
@@ -1585,8 +1586,14 @@ async function exportViaWebCodecs(args: {
   } = args;
 
   const { config: encoderConfig, isHardware } = probedVideo;
-  const willMuxAudio = Boolean(audioConfig);
-  const encoderLabel = formatEncoderLabel(encoderConfig.codec, isHardware, willMuxAudio, false);
+  const willMuxAudio = Boolean(audioPlan);
+  const encoderLabel = formatEncoderLabel(
+    encoderConfig.codec,
+    isHardware,
+    willMuxAudio,
+    false,
+    audioPlan?.backend,
+  );
 
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
@@ -1597,11 +1604,11 @@ async function exportViaWebCodecs(args: {
       height,
     },
     audio:
-      willMuxAudio && audioConfig
+      willMuxAudio && audioPlan
         ? {
             codec: 'aac',
-            numberOfChannels: audioConfig.numberOfChannels,
-            sampleRate: audioConfig.sampleRate,
+            numberOfChannels: audioPlan.numberOfChannels,
+            sampleRate: audioPlan.sampleRate,
           }
         : undefined,
     fastStart: 'in-memory',
@@ -1620,18 +1627,6 @@ async function exportViaWebCodecs(args: {
 
   encoder.configure(encoderConfig);
 
-  let audioEncoder: AudioEncoder | null = null;
-  if (willMuxAudio && audioConfig) {
-    const maxDurationUs = Math.round(schedule.duration * 1_000_000);
-    audioEncoder = new AudioEncoder({
-      output: createBoundedAudioMuxCallback(muxer, maxDurationUs, audioConfig.sampleRate),
-      error: (err) => {
-        encodeError = err instanceof Error ? err : new Error(String(err));
-      },
-    });
-    audioEncoder.configure(audioConfig);
-  }
-
   const { isMobileDevice } = getExportRuntimeHints();
   const canvas = sceneRenderer.renderer.domElement;
   const keyFrameInterval = fps * 2;
@@ -1648,38 +1643,40 @@ async function exportViaWebCodecs(args: {
   };
   canvas.addEventListener('webglcontextlost', onContextLost);
 
-  // Start AAC audio encoding as soon as offline synthesis completes so it overlaps with video frames
-  const encodeAudioTask: Promise<boolean> =
-    audioEncoder && audioConfig
-      ? audioPromise.then(async (audioBuffer) => {
+  const maxDurationUs = Math.round(schedule.duration * 1_000_000);
+  // Start AAC audio encoding (native WebCodecs or lazy WASM AAC-LC fallback) as soon as offline synthesis completes
+  const encodeAudioTask: Promise<EncodedAudioMuxResult> =
+    willMuxAudio && audioPlan
+      ? audioPromise.then((audioBuffer) => {
           if (signal.aborted || localAbort.signal.aborted) {
             throw new DOMException('Export cancelled', 'AbortError');
           }
           if (encodeError) throw encodeError;
-          if (!audioBuffer) {
-            await encodeMinimalSilentAudio(audioEncoder, audioConfig.sampleRate);
-            return false;
-          }
-          const ch0 = audioBuffer.getChannelData(0);
-          const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-          await encodeAudioPcmToMuxer({
-            audioEncoder,
+          const ch0 = audioBuffer ? audioBuffer.getChannelData(0) : null;
+          const ch1 = audioBuffer
+            ? audioBuffer.numberOfChannels > 1
+              ? audioBuffer.getChannelData(1)
+              : ch0
+            : null;
+          return encodeAndMuxAudioPcm({
+            muxer,
+            audioPlan,
             ch0,
             ch1,
-            sampleRate: audioBuffer.sampleRate,
-            getEncodeError: () => encodeError,
+            sourceSampleRate: audioBuffer?.sampleRate ?? 0,
+            maxDurationUs,
             signal: localAbort.signal,
             isAborted: () => signal.aborted,
           });
-          return true;
         })
-      : Promise.resolve(false);
+      : Promise.resolve({ hasAudio: false, actualBackend: 'none' });
   encodeAudioTask.catch(() => {});
 
   let lastReportWall = performance.now();
   let lastReportFrame = 0;
   let smoothedFps = 0;
   let hasAudioEncoded = false;
+  let actualAudioBackend: ExportAudioBackend = 'none';
   const prepareMs = performance.now() - startWallMs;
   let renderMs = 0;
   let videoFrameMs = 0;
@@ -1757,6 +1754,7 @@ async function exportViaWebCodecs(args: {
           encoderName: encoderLabel,
           encoderCodec: encoderConfig.codec,
           encoderHasAudio: willMuxAudio,
+          encoderAudioBackend: audioPlan?.backend ?? 'none',
         });
 
         // Allow UI paint in foreground, use unthrottled MessageChannel when tab is hidden
@@ -1781,11 +1779,13 @@ async function exportViaWebCodecs(args: {
       encoderName: encoderLabel,
       encoderCodec: encoderConfig.codec,
       encoderHasAudio: willMuxAudio,
+      encoderAudioBackend: audioPlan?.backend ?? 'none',
     });
 
     const tFlush0 = performance.now();
-    const [, encodedAudio] = await Promise.all([encoder.flush(), encodeAudioTask]);
-    hasAudioEncoded = encodedAudio;
+    const [, audioResult] = await Promise.all([encoder.flush(), encodeAudioTask]);
+    hasAudioEncoded = audioResult.hasAudio;
+    actualAudioBackend = audioResult.actualBackend;
     if (encodeError) throw encodeError;
     muxer.finalize();
     flushMuxMs = performance.now() - tFlush0;
@@ -1797,16 +1797,19 @@ async function exportViaWebCodecs(args: {
     if (encoder.state !== 'closed') {
       encoder.close();
     }
-    if (audioEncoder && audioEncoder.state !== 'closed') {
-      audioEncoder.close();
-    }
   }
 
   const blob = new Blob([target.buffer], { type: 'video/mp4' });
   const filename = buildExportFilename(exportConfig, width, height, schedule.duration, 'mp4');
   const durationMs = performance.now() - startWallMs;
   const finalFps = Math.round(totalFrames / Math.max(0.001, durationMs / 1000));
-  const finalLabel = formatEncoderLabel(encoderConfig.codec, isHardware, hasAudioEncoded, false);
+  const finalLabel = formatEncoderLabel(
+    encoderConfig.codec,
+    isHardware,
+    hasAudioEncoded,
+    false,
+    actualAudioBackend,
+  );
   const perf: ExportPerfBreakdown = {
     mode: 'main-webcodecs',
     workerCount: 1,
@@ -1819,6 +1822,8 @@ async function exportViaWebCodecs(args: {
     isMobileDevice,
     isHardware,
     encoderCodec: encoderConfig.codec,
+    hasAudio: hasAudioEncoded,
+    audioBackend: actualAudioBackend,
     totalMs: roundMs(durationMs),
     prepareMs: roundMs(prepareMs),
     audioSynthMs: roundMs(getAudioSynthMs()),
@@ -1843,6 +1848,7 @@ async function exportViaWebCodecs(args: {
     encoderName: finalLabel,
     encoderCodec: encoderConfig.codec,
     encoderHasAudio: hasAudioEncoded,
+    encoderAudioBackend: actualAudioBackend,
     perf,
   });
 
@@ -1858,6 +1864,7 @@ async function exportViaWebCodecs(args: {
     usedWorker: false,
     isHardware,
     hasAudio: hasAudioEncoded,
+    audioBackend: actualAudioBackend,
     perf,
   };
 }
@@ -1867,6 +1874,7 @@ async function exportViaMediaRecorder(args: {
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   audioPromise: Promise<AudioBuffer | null>;
+  primedAudioContext?: AudioContext | null;
   getAudioSynthMs: () => number;
   bitrate: number;
   width: number;
@@ -1882,6 +1890,7 @@ async function exportViaMediaRecorder(args: {
     schedule,
     exportConfig,
     audioPromise,
+    primedAudioContext = null,
     getAudioSynthMs,
     bitrate,
     width,
@@ -1900,13 +1909,21 @@ async function exportViaMediaRecorder(args: {
   };
 
   // Attach offline-rendered stereo audio track if available and supported by the browser
-  let audioCtx: AudioContext | null = null;
+  let audioCtx: AudioContext | null = primedAudioContext;
   let audioSource: AudioBufferSourceNode | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
   let hasAudio = false;
 
   const audioBuffer = await audioPromise;
   if (signal.aborted) {
+    if (audioCtx) {
+      try {
+        void audioCtx.close();
+      } catch {
+        // ignore
+      }
+      audioCtx = null;
+    }
     for (const t of videoStream.getTracks()) t.stop();
     throw new DOMException('Export cancelled', 'AbortError');
   }
@@ -1916,20 +1933,33 @@ async function exportViaMediaRecorder(args: {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
+    if (audioCtx || AudioCtx) {
       try {
-        audioCtx = new AudioCtx({ sampleRate: audioBuffer.sampleRate });
-        if (audioCtx.state === 'suspended') {
-          await audioCtx.resume();
+        if (!audioCtx && AudioCtx) {
+          audioCtx = new AudioCtx({ sampleRate: audioBuffer.sampleRate });
         }
-        audioDest = audioCtx.createMediaStreamDestination();
-        audioSource = audioCtx.createBufferSource();
-        audioSource.buffer = audioBuffer;
-        audioSource.connect(audioDest);
-        const audioTrack = audioDest.stream.getAudioTracks()[0];
-        if (audioTrack) {
-          combinedStream = new MediaStream([track, audioTrack]);
-          hasAudio = true;
+        if (audioCtx && audioCtx.state === 'suspended') {
+          await Promise.race([
+            audioCtx.resume(),
+            new Promise<void>((resolve) => setTimeout(resolve, 800)),
+          ]);
+        }
+        if (audioCtx && audioCtx.state === 'running') {
+          audioDest = audioCtx.createMediaStreamDestination();
+          audioSource = audioCtx.createBufferSource();
+          audioSource.buffer = audioBuffer;
+          audioSource.connect(audioDest);
+          const audioTrack = audioDest.stream.getAudioTracks()[0];
+          if (audioTrack) {
+            combinedStream = new MediaStream([track, audioTrack]);
+            hasAudio = true;
+          }
+        } else if (audioCtx) {
+          console.warn(
+            `[SliceAudio] MediaRecorder AudioContext stayed '${audioCtx.state}' (mobile autoplay policy).`,
+          );
+          void audioCtx.close();
+          audioCtx = null;
         }
       } catch {
         // Gracefully fall back to video-only recording if AudioContext capture is blocked
@@ -1943,6 +1973,9 @@ async function exportViaMediaRecorder(args: {
         hasAudio = false;
       }
     }
+  } else if (audioCtx) {
+    void audioCtx.close();
+    audioCtx = null;
   }
 
   const audioMimeCandidates = [
@@ -2059,6 +2092,7 @@ async function exportViaMediaRecorder(args: {
           usedWorker: false,
           encoderName: `MediaRecorder (${mimeType.split(';')[0]}${hasAudio ? '+Audio' : ''})`,
           encoderHasAudio: hasAudio,
+          encoderAudioBackend: hasAudio ? 'mediarecorder' : 'none',
           mediaRecorderMime: mimeType.split(';')[0],
         });
       }
@@ -2113,6 +2147,7 @@ async function exportViaMediaRecorder(args: {
   );
   const durationMs = performance.now() - startWallMs;
   const { isMobileDevice } = getExportRuntimeHints();
+  const audioBackend: ExportAudioBackend = hasAudio ? 'mediarecorder' : 'none';
   const perf: ExportPerfBreakdown = {
     mode: 'mediarecorder',
     workerCount: 1,
@@ -2125,6 +2160,8 @@ async function exportViaMediaRecorder(args: {
     isMobileDevice,
     isHardware: false,
     encoderCodec: mimeType.split(';')[0],
+    hasAudio,
+    audioBackend,
     totalMs: roundMs(durationMs),
     prepareMs: roundMs(prepareMs),
     audioSynthMs: roundMs(getAudioSynthMs()),
@@ -2148,6 +2185,7 @@ async function exportViaMediaRecorder(args: {
     usedWorker: false,
     encoderName: `MediaRecorder (${mimeType.split(';')[0]}${hasAudio ? '+Audio' : ''})`,
     encoderHasAudio: hasAudio,
+    encoderAudioBackend: audioBackend,
     mediaRecorderMime: mimeType.split(';')[0],
     perf,
   });
@@ -2164,6 +2202,7 @@ async function exportViaMediaRecorder(args: {
     usedWorker: false,
     isHardware: false,
     hasAudio,
+    audioBackend,
     perf,
   };
 }
@@ -2176,5 +2215,5 @@ export function triggerDownload(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

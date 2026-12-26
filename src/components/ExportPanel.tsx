@@ -96,11 +96,16 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
       const mode = exportProgress.usedWorker
         ? t.exportFooter.encoderWorkerMode
         : t.exportFooter.encoderMainThreadMode;
-      const audio = exportProgress.encoderHasAudio ? '+AAC' : '';
+      const audio = !exportProgress.encoderHasAudio
+        ? ''
+        : exportProgress.encoderAudioBackend === 'wasm-aac'
+          ? '+AAC (WASM)'
+          : '+AAC';
       return `${accel} (${exportProgress.encoderCodec}${audio} · ${mode})`;
     }
     if (exportProgress.mediaRecorderMime) {
-      return `MediaRecorder (${exportProgress.mediaRecorderMime})`;
+      const audio = exportProgress.encoderHasAudio ? '+Audio' : '';
+      return `MediaRecorder (${exportProgress.mediaRecorderMime}${audio})`;
     }
     return exportProgress.encoderName ?? '';
   })();

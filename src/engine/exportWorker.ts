@@ -2,6 +2,7 @@ import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { buildImagePyramidFromRgba } from './imagePyramid';
 import { SliceSceneRenderer, type PreloadedSceneAssets } from './renderer';
 import type {
+  ExportAudioBackend,
   ExportConfig,
   ExportProgress,
   ExportRenderPathCounts,
@@ -15,15 +16,15 @@ import type {
 } from './types';
 import {
   buildExportFilename,
-  createBoundedAudioMuxCallback,
   createFastYield,
-  encodeAudioPcmToMuxer,
-  encodeMinimalSilentAudio,
+  encodeAndMuxAudioPcm,
   formatEncoderLabel,
   getExportDimensions,
   getExportRuntimeHints,
   getRecommendedEncoderHighWater,
   waitForEncoderDrain,
+  type EncodedAudioMuxResult,
+  type ExportAudioPlan,
   type ProbedVideoConfig,
 } from './webCodecsCore';
 
@@ -57,7 +58,7 @@ export interface WorkerStartPayload {
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   probedVideo: ProbedVideoConfig;
-  audioConfig: AudioEncoderConfig | null;
+  audioPlan: ExportAudioPlan | null;
   scene: {
     materialStyle: MaterialStyle;
     tableStyle: TableStyle;
@@ -113,6 +114,7 @@ export type WorkerToMainMessage =
       totalFrames: number;
       durationMs: number;
       hasAudio: boolean;
+      audioBackend: ExportAudioBackend;
       isHardware: boolean;
       encoderName: string;
       encoderCodec: string;
@@ -184,7 +186,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     schedule,
     exportConfig,
     probedVideo,
-    audioConfig,
+    audioPlan,
     scene,
     sourceRgba,
     preloadedAssets,
@@ -204,7 +206,6 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
   let sceneRenderer: SliceSceneRenderer | null = null;
   let pyramid: ReturnType<typeof buildImagePyramidFromRgba> | null = null;
   let encoder: VideoEncoder | null = null;
-  let audioEncoder: AudioEncoder | null = null;
   let offscreen: OffscreenCanvas | null = null;
   let onContextLost: ((ev: Event) => void) | null = null;
   const fastYield = createFastYield();
@@ -225,21 +226,20 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     if (typeof OffscreenCanvas === 'undefined' || typeof VideoEncoder === 'undefined') {
       throw new Error('OffscreenCanvas or WebCodecs unavailable in Worker');
     }
-    if (
-      mode === 'full' &&
-      audioConfig &&
-      (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined')
-    ) {
-      throw new Error('AudioEncoder unavailable in Worker');
-    }
     if (cancelled) {
       postCancelledAfterCleanup = true;
       return;
     }
 
     const { config: encoderConfig, isHardware } = probedVideo;
-    const willMuxAudio = mode === 'full' && Boolean(audioConfig);
-    const encoderLabel = formatEncoderLabel(encoderConfig.codec, isHardware, willMuxAudio, true);
+    const willMuxAudio = mode === 'full' && Boolean(audioPlan);
+    const encoderLabel = formatEncoderLabel(
+      encoderConfig.codec,
+      isHardware,
+      willMuxAudio,
+      true,
+      audioPlan?.backend,
+    );
 
     offscreen = new OffscreenCanvas(width, height);
     let encodeError: Error | null = null;
@@ -453,11 +453,11 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         height,
       },
       audio:
-        willMuxAudio && audioConfig
+        willMuxAudio && audioPlan
           ? {
               codec: 'aac',
-              numberOfChannels: audioConfig.numberOfChannels,
-              sampleRate: audioConfig.sampleRate,
+              numberOfChannels: audioPlan.numberOfChannels,
+              sampleRate: audioPlan.sampleRate,
             }
           : undefined,
       fastStart: 'in-memory',
@@ -475,42 +475,27 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     });
     encoder.configure(encoderConfig);
 
-    if (willMuxAudio && audioConfig) {
-      const maxDurationUs = Math.round(schedule.duration * 1_000_000);
-      audioEncoder = new AudioEncoder({
-        output: createBoundedAudioMuxCallback(muxer, maxDurationUs, audioConfig.sampleRate),
-        error: (err) => {
-          encodeError = err instanceof Error ? err : new Error(String(err));
-          localAbort.abort();
-        },
-      });
-      audioEncoder.configure(audioConfig);
-    }
-
-    // Overlap AAC audio encoding with GPU video rendering the moment offline PCM arrives
-    const encodeAudioTask: Promise<boolean> =
-      audioEncoder && audioConfig && audioPayloadPromise
-        ? audioPayloadPromise.then(async (audio) => {
+    const maxDurationUs = Math.round(schedule.duration * 1_000_000);
+    // Overlap AAC audio encoding (native WebCodecs or lazy WASM AAC-LC fallback) with GPU video rendering
+    const encodeAudioTask: Promise<EncodedAudioMuxResult> =
+      willMuxAudio && audioPlan && audioPayloadPromise
+        ? audioPayloadPromise.then((audio) => {
             if (cancelled || localAbort.signal.aborted) {
               throw new DOMException('Export cancelled', 'AbortError');
             }
             if (encodeError) throw encodeError;
-            if (!audio.ch0 || !audio.ch1 || audio.sampleRate <= 0) {
-              await encodeMinimalSilentAudio(audioEncoder!, audioConfig.sampleRate);
-              return false;
-            }
-            await encodeAudioPcmToMuxer({
-              audioEncoder: audioEncoder!,
+            return encodeAndMuxAudioPcm({
+              muxer,
+              audioPlan,
               ch0: audio.ch0,
               ch1: audio.ch1,
-              sampleRate: audio.sampleRate,
-              getEncodeError: () => encodeError,
+              sourceSampleRate: audio.sampleRate,
+              maxDurationUs,
               signal: localAbort.signal,
               isAborted: () => cancelled,
             });
-            return true;
           })
-        : Promise.resolve(false);
+        : Promise.resolve({ hasAudio: false, actualBackend: 'none' });
     // Prevent unhandledrejection if video loop throws or cancels before awaiting encodeAudioTask
     encodeAudioTask.catch(() => {});
 
@@ -595,6 +580,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
             encoderName: encoderLabel,
             encoderCodec: encoderConfig.codec,
             encoderHasAudio: willMuxAudio,
+            encoderAudioBackend: audioPlan?.backend ?? 'none',
           },
         });
 
@@ -617,11 +603,14 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         encoderName: encoderLabel,
         encoderCodec: encoderConfig.codec,
         encoderHasAudio: willMuxAudio,
+        encoderAudioBackend: audioPlan?.backend ?? 'none',
       },
     });
 
     const tFlush0 = performance.now();
-    const [, hasAudioEncoded] = await Promise.all([encoder.flush(), encodeAudioTask]);
+    const [, audioResult] = await Promise.all([encoder.flush(), encodeAudioTask]);
+    const hasAudioEncoded = audioResult.hasAudio;
+    const actualAudioBackend = audioResult.actualBackend;
     if (cancelled) {
       postCancelledAfterCleanup = true;
       return;
@@ -633,7 +622,13 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
 
     const buffer = target.buffer;
     const durationMs = performance.now() - startWallMs;
-    const finalLabel = formatEncoderLabel(encoderConfig.codec, isHardware, hasAudioEncoded, true);
+    const finalLabel = formatEncoderLabel(
+      encoderConfig.codec,
+      isHardware,
+      hasAudioEncoded,
+      true,
+      actualAudioBackend,
+    );
 
     workerScope.postMessage(
       {
@@ -646,6 +641,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         totalFrames,
         durationMs,
         hasAudio: hasAudioEncoded,
+        audioBackend: actualAudioBackend,
         isHardware,
         encoderName: finalLabel,
         encoderCodec: encoderConfig.codec,
@@ -687,13 +683,6 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         // ignore close errors
       }
     }
-    if (audioEncoder && audioEncoder.state !== 'closed') {
-      try {
-        audioEncoder.close();
-      } catch {
-        // ignore close errors
-      }
-    }
     sceneRenderer?.dispose();
     pyramid?.dispose();
     closePreloadedBitmaps(preloadedAssets);
@@ -720,7 +709,7 @@ workerScope.onmessage = (ev: MessageEvent<MainToWorkerMessage>) => {
   if (msg.type === 'start') {
     cancelled = false;
     cancelController = new AbortController();
-    if (msg.payload.mode !== 'segment' && msg.payload.audioConfig) {
+    if (msg.payload.mode !== 'segment' && msg.payload.audioPlan) {
       audioPayloadPromise = new Promise<WorkerAudioPayload>((resolve) => {
         resolveAudio = resolve;
       });

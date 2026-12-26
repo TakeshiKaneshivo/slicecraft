@@ -1325,35 +1325,63 @@ function createMasterBus(
   };
 }
 
-/**
- * Renders the full stereo AudioBuffer offline across `schedule.duration` with sample-accurate
- * timing, studio tabletop early reflections, 4-stage cinematic finale shimmer, and a clean
- * 120ms raised-cosine tail fade-out for MP4 AAC muxing (zero abrupt cutoff / click).
- *
- * Uses windowed `OfflineAudioContext.suspend()` scheduling + automatic completed-window
- * disconnection so dense 30s-60s cuts keep ~200 live nodes instead of 4,000-9,000 zombie nodes
- * (15x-30x faster offline synthesis on desktop & mobile with identical audio output).
- */
-export async function renderOfflineAudioTrack(
-  schedule: TimelineSchedule,
+type OfflineAudioCtxCtor = typeof OfflineAudioContext;
+
+function getOfflineAudioContextCtor(): OfflineAudioCtxCtor | null {
+  if (typeof OfflineAudioContext !== 'undefined') {
+    return OfflineAudioContext;
+  }
+  const g = globalThis as unknown as { webkitOfflineAudioContext?: OfflineAudioCtxCtor };
+  return g.webkitOfflineAudioContext ?? null;
+}
+
+function measureBufferPeak(buffer: AudioBuffer): number {
+  let peak = 0;
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i++) {
+      const a = Math.abs(data[i]);
+      if (a > peak) peak = a;
+    }
+  }
+  return peak;
+}
+
+async function renderOfflineSinglePass(
+  OfflineCtx: OfflineAudioCtxCtor,
+  totalSamples: number,
+  sampleRate: number,
+  events: SoundEvent[],
   style: SoundStyle,
-  sampleRate = 48000,
-  turnMode: TurnMode = 'board-turn',
-): Promise<AudioBuffer | null> {
-  if (style === 'mute') return null;
+): Promise<AudioBuffer> {
+  const offline = new OfflineCtx(2, totalSamples, sampleRate);
+  const { inputBus, finaleBus } = createMasterBus(offline, style, 1.0, false);
+  for (const ev of events) {
+    triggerSoundEvent(offline, inputBus, ev, ev.time, style, finaleBus);
+  }
+  return await offline.startRendering();
+}
 
-  const totalSamples = Math.ceil(schedule.duration * sampleRate);
-  const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
-  const events = buildSoundEvents(schedule, turnMode).filter((ev) => ev.time < schedule.duration);
+async function renderOfflineWindowed(
+  OfflineCtx: OfflineAudioCtxCtor,
+  totalSamples: number,
+  sampleRate: number,
+  duration: number,
+  events: SoundEvent[],
+  style: SoundStyle,
+): Promise<AudioBuffer> {
+  const offline = new OfflineCtx(2, totalSamples, sampleRate);
+  if (typeof offline.suspend !== 'function' || typeof offline.resume !== 'function') {
+    return renderOfflineSinglePass(OfflineCtx, totalSamples, sampleRate, events, style);
+  }
 
-  const canSuspend = typeof offline.suspend === 'function' && events.length > 24;
   let firstFinaleTime = Infinity;
   for (const ev of events) {
     if (ev.type === 'outro-turn' || ev.type === 'finale' || ev.isFinalCut) {
       if (ev.time < firstFinaleTime) firstFinaleTime = ev.time;
     }
   }
-  const deferShimmer = canSuspend && Number.isFinite(firstFinaleTime) && firstFinaleTime > 2.5;
+  const deferShimmer = Number.isFinite(firstFinaleTime) && firstFinaleTime > 2.5;
   const { inputBus, finaleBus, warmthShelf, shimmerConvolver, shimmerGain } = createMasterBus(
     offline,
     style,
@@ -1370,90 +1398,180 @@ export async function renderOfflineAudioTrack(
     shimmerGain.connect(warmthShelf);
   };
 
-  if (!canSuspend) {
-    for (const ev of events) {
-      triggerSoundEvent(offline, inputBus, ev, ev.time, style, finaleBus);
+  // Align 2.5s windows strictly to 128-sample Web Audio render quanta
+  const quantumSec = 128 / sampleRate;
+  const alignQuantum = (sec: number) => Math.floor(sec / quantumSec) * quantumSec;
+  const windowSec = 2.5;
+  const decayMarginSec = 1.1; // Max individual strike ring-out is ~0.68s (jade-chime)
+  const maxSuspendTime = alignQuantum(Math.max(0, (totalSamples - 256) / sampleRate));
+
+  const windowStarts: number[] = [0];
+  for (let t = windowSec; t < maxSuspendTime; t += windowSec) {
+    const q = alignQuantum(t);
+    if (q > windowStarts[windowStarts.length - 1] + quantumSec * 0.5 && q < maxSuspendTime) {
+      windowStarts.push(q);
     }
-  } else {
-    // Align 2.5s windows strictly to 128-sample Web Audio render quanta
-    const quantumSec = 128 / sampleRate;
-    const alignQuantum = (sec: number) => Math.floor(sec / quantumSec) * quantumSec;
-    const windowSec = 2.5;
-    const decayMarginSec = 1.1; // Max individual strike ring-out is ~0.68s (jade-chime)
-    const maxSuspendTime = alignQuantum(Math.max(0, (totalSamples - 256) / sampleRate));
-
-    const windowStarts: number[] = [0];
-    for (let t = windowSec; t < maxSuspendTime; t += windowSec) {
-      const q = alignQuantum(t);
-      if (q > windowStarts[windowStarts.length - 1] + quantumSec * 0.5 && q < maxSuspendTime) {
-        windowStarts.push(q);
-      }
-    }
-
-    const activeWindowBuses: Array<{ bus: GainNode; expireAt: number }> = [];
-    let eventCursor = 0;
-
-    const scheduleWindow = (wIdx: number) => {
-      const wStart = windowStarts[wIdx];
-      const wEnd = wIdx + 1 < windowStarts.length ? windowStarts[wIdx + 1] : schedule.duration;
-
-      // Disconnect fully-decayed earlier window subtrees so finished panner/filter/gain nodes stop running
-      while (activeWindowBuses.length > 0 && activeWindowBuses[0].expireAt <= wStart) {
-        const old = activeWindowBuses.shift()!;
-        try {
-          old.bus.disconnect();
-        } catch {
-          // ignore already-disconnected node
-        }
-      }
-
-      if (!shimmerConnected && firstFinaleTime < wEnd + 0.05) {
-        ensureShimmerConnected();
-      }
-
-      const chunkBus = offline.createGain();
-      chunkBus.connect(inputBus);
-      let scheduledInWindow = 0;
-      let maxEventTime = wStart;
-
-      while (eventCursor < events.length && events[eventCursor].time < wEnd) {
-        const ev = events[eventCursor++];
-        if (ev.type === 'outro-turn' || ev.type === 'finale' || ev.isFinalCut) {
-          ensureShimmerConnected();
-        }
-        triggerSoundEvent(offline, chunkBus, ev, ev.time, style, finaleBus);
-        scheduledInWindow++;
-        if (ev.time > maxEventTime) maxEventTime = ev.time;
-      }
-
-      if (scheduledInWindow > 0) {
-        activeWindowBuses.push({ bus: chunkBus, expireAt: maxEventTime + decayMarginSec });
-      } else {
-        chunkBus.disconnect();
-      }
-    };
-
-    // Schedule window 0 synchronously before startRendering(), then chain remaining windows via suspend()
-    scheduleWindow(0);
-
-    const armNextSuspend = (wIdx: number) => {
-      if (wIdx >= windowStarts.length) return;
-      void offline.suspend(windowStarts[wIdx]).then(() => {
-        scheduleWindow(wIdx);
-        armNextSuspend(wIdx + 1);
-        void offline.resume();
-      });
-    };
-    armNextSuspend(1);
   }
 
-  const buffer = await offline.startRendering();
+  const activeWindowBuses: Array<{ bus: GainNode; expireAt: number }> = [];
+  let eventCursor = 0;
+  let windowError: unknown = null;
 
+  const scheduleWindow = (wIdx: number) => {
+    const wStart = windowStarts[wIdx];
+    const wEnd = wIdx + 1 < windowStarts.length ? windowStarts[wIdx + 1] : duration;
+
+    // Disconnect fully-decayed earlier window subtrees so finished panner/filter/gain nodes stop running
+    while (activeWindowBuses.length > 0 && activeWindowBuses[0].expireAt <= wStart) {
+      const old = activeWindowBuses.shift()!;
+      try {
+        old.bus.disconnect();
+      } catch {
+        // ignore already-disconnected node
+      }
+    }
+
+    if (!shimmerConnected && firstFinaleTime < wEnd + 0.05) {
+      ensureShimmerConnected();
+    }
+
+    const chunkBus = offline.createGain();
+    chunkBus.connect(inputBus);
+    let scheduledInWindow = 0;
+    let maxEventTime = wStart;
+
+    while (eventCursor < events.length && events[eventCursor].time < wEnd) {
+      const ev = events[eventCursor++];
+      if (ev.type === 'outro-turn' || ev.type === 'finale' || ev.isFinalCut) {
+        ensureShimmerConnected();
+      }
+      triggerSoundEvent(offline, chunkBus, ev, ev.time, style, finaleBus);
+      scheduledInWindow++;
+      if (ev.time > maxEventTime) maxEventTime = ev.time;
+    }
+
+    if (scheduledInWindow > 0) {
+      activeWindowBuses.push({ bus: chunkBus, expireAt: maxEventTime + decayMarginSec });
+    } else {
+      chunkBus.disconnect();
+    }
+  };
+
+  // Schedule window 0 synchronously before startRendering(), then chain remaining windows via suspend()
+  scheduleWindow(0);
+
+  const armNextSuspend = (wIdx: number) => {
+    if (wIdx >= windowStarts.length || windowError) return;
+    offline
+      .suspend(windowStarts[wIdx])
+      .then(() => {
+        try {
+          scheduleWindow(wIdx);
+          armNextSuspend(wIdx + 1);
+        } catch (err) {
+          windowError = err;
+        }
+        return offline.resume();
+      })
+      .catch((err) => {
+        windowError = err;
+        try {
+          void offline.resume().catch(() => {});
+        } catch {
+          // ignore resume failure after suspend rejection
+        }
+      });
+  };
+  armNextSuspend(1);
+
+  const buffer = await offline.startRendering();
+  if (windowError) {
+    throw windowError;
+  }
+  if (eventCursor < events.length) {
+    throw new Error(
+      `Windowed offline audio missed ${events.length - eventCursor} scheduled events`,
+    );
+  }
+  return buffer;
+}
+
+/**
+ * Renders the full stereo AudioBuffer offline across `schedule.duration` with sample-accurate
+ * timing, studio tabletop early reflections, 4-stage cinematic finale shimmer, and a clean
+ * 120ms raised-cosine tail fade-out for MP4 AAC muxing (zero abrupt cutoff / click).
+ *
+ * Uses windowed `OfflineAudioContext.suspend()` scheduling + automatic completed-window
+ * disconnection so dense 30s-60s cuts keep ~200 live nodes instead of 4,000-9,000 zombie nodes
+ * (15x-30x faster offline synthesis on desktop & mobile with identical audio output), with an
+ * automatic single-pass fallback if mobile WebKit rejects or silently short-circuits `suspend()`.
+ */
+export async function renderOfflineAudioTrack(
+  schedule: TimelineSchedule,
+  style: SoundStyle,
+  sampleRate = 48000,
+  turnMode: TurnMode = 'board-turn',
+): Promise<AudioBuffer | null> {
+  if (style === 'mute') return null;
+
+  const OfflineCtx = getOfflineAudioContextCtor();
+  if (!OfflineCtx) return null;
+
+  const events = buildSoundEvents(schedule, turnMode).filter((ev) => ev.time < schedule.duration);
+  const candidateRates = sampleRate === 44100 ? [44100] : [sampleRate, 44100];
+
+  let buffer: AudioBuffer | null = null;
+  let lastError: unknown = null;
+
+  for (const sr of candidateRates) {
+    const totalSamples = Math.max(1, Math.ceil(schedule.duration * sr));
+    const useWindowed = events.length > 24;
+
+    if (useWindowed) {
+      try {
+        const windowedBuf = await renderOfflineWindowed(
+          OfflineCtx,
+          totalSamples,
+          sr,
+          schedule.duration,
+          events,
+          style,
+        );
+        if (events.length === 0 || measureBufferPeak(windowedBuf) > 1e-6) {
+          buffer = windowedBuf;
+          break;
+        }
+        console.warn(
+          '[SliceAudio] Windowed OfflineAudioContext rendered silence; retrying single-pass.',
+        );
+      } catch (err) {
+        lastError = err;
+        console.warn(
+          '[SliceAudio] Windowed OfflineAudioContext failed; retrying single-pass:',
+          err,
+        );
+      }
+    }
+
+    try {
+      buffer = await renderOfflineSinglePass(OfflineCtx, totalSamples, sr, events, style);
+      break;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  if (!buffer) {
+    if (lastError) throw lastError;
+    return null;
+  }
+
+  const actualSampleRate = buffer.sampleRate;
   // Stage 4: Leave a 60ms exact-zero tail cushion after a 120ms raised-cosine fade-out so AAC
   // priming delay (~21–44ms) never truncates the audible tail when trimmed to exact video duration.
-  const cushionSamples = Math.min(buffer.length, Math.round(sampleRate * 0.06));
+  const cushionSamples = Math.min(buffer.length, Math.round(actualSampleRate * 0.06));
   const fadeEnd = Math.max(0, buffer.length - cushionSamples);
-  const fadeSamples = Math.min(fadeEnd, Math.round(sampleRate * 0.12));
+  const fadeSamples = Math.min(fadeEnd, Math.round(actualSampleRate * 0.12));
   const fadeStart = fadeEnd - fadeSamples;
 
   let maxPeak = 0;

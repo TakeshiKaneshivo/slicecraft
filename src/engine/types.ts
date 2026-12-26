@@ -230,6 +230,8 @@ export interface ExportSegmentPerf {
   flushMs: number;
 }
 
+export type ExportAudioBackend = 'webcodecs' | 'wasm-aac' | 'mediarecorder' | 'none';
+
 export interface ExportPerfBreakdown {
   mode: 'multi-worker' | 'worker' | 'main-webcodecs' | 'mediarecorder';
   workerCount: number;
@@ -242,6 +244,8 @@ export interface ExportPerfBreakdown {
   isMobileDevice: boolean;
   isHardware: boolean;
   encoderCodec: string;
+  hasAudio: boolean;
+  audioBackend: ExportAudioBackend;
   totalMs: number;
   prepareMs: number;
   audioSynthMs: number;
@@ -269,6 +273,7 @@ export interface ExportProgress {
   encoderName?: string;
   encoderCodec?: string;
   encoderHasAudio?: boolean;
+  encoderAudioBackend?: ExportAudioBackend;
   mediaRecorderMime?: string;
   errorMessage?: string;
   /** Populated on phase === 'done' for lightweight stage timing telemetry */
