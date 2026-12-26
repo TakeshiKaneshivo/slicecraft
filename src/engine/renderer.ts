@@ -352,7 +352,7 @@ export class SliceSceneRenderer {
     // 2. Photorealistic PBR Tabletop drawn AFTER slab so Early-Z culls hidden pixels underneath
     const tableGeom = new THREE.PlaneGeometry(30, 30);
     tableGeom.rotateX(-Math.PI / 2);
-    const tableBuilt = createTableMaterial(this.slabUniforms);
+    const tableBuilt = createTableMaterial(this.slabUniforms, this.materialIndex);
     this.tableUniforms = tableBuilt.uniforms;
     this.tablePlaceholderTex = tableBuilt.placeholderTex;
     const tableMesh = new THREE.Mesh(tableGeom, tableBuilt.material);
@@ -514,6 +514,7 @@ export class SliceSceneRenderer {
       this.materialIndex = nextIdx;
       this.lastBevelBeforeKey = '';
       this.lastBevelAfterKey = '';
+      this.tableUniforms.uMaterialStyle.value = nextIdx;
       for (const mat of this.slabMaterials) {
         mat.defines.MATERIAL_STYLE = nextIdx;
         mat.needsUpdate = true;

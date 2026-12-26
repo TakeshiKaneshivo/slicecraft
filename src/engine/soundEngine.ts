@@ -10,6 +10,12 @@ export interface SoundPresetMeta {
 
 export const SOUND_PRESETS: readonly SoundPresetMeta[] = [
   { id: 'bamboo', label: '竹韵空灵', tag: '默认 · 治愈', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
+  { id: 'jelly-mochi', label: 'Q 弹糯果冻', tag: '软糯 · 水润Q弹', desc: '湿滑凝胶切入 + 软糯回弹颤音 + 露滴 Fmaj7 泛音' },
+  { id: 'ice-crackle', label: '冰糖碎晶', tag: '极脆 · 冰裂清甜', desc: '双段高频冰糖脆裂 + 冰雪钢片琴 Gmaj9 透明泛音' },
+  { id: 'jade-chime', label: '温润玉磬', tag: '温润 · 高级治愈', desc: '和田玉珠圆润轻叩 + 宫调玉磬空灵石韵' },
+  { id: 'kinetic-crunch', label: '沙沙动力沙', tag: '解压 · 颗粒沙脆', desc: '五粒级联石英干松沙裂 + 暖木轻律动' },
+  { id: 'porcelain-rain', label: '青瓷雨滴', tag: '清透 · 滴答上瘾', desc: '青瓷杯沿叮咚脆叩 + 水滴上扬治愈雨声' },
+  { id: 'candy-musicbox', label: '糖果八音盒', tag: '清脆 · 金属乐盒', desc: '阳极金属拨片脆点 + 瑞士钢齿音梳 Dmaj9 琶音' },
   { id: 'crystal', label: '晶脆糖果', tag: '清甜 · 乐感', desc: '焦糖脆壳双响 + 玻璃马林巴 Maj9' },
   { id: 'mahjong', label: '麻将脆轴', tag: '机械 · 解压', desc: '客制化麻将音雨滴轴 + 玉石脆点' },
   { id: 'crispy-asmr', label: '极脆黑巧 ASMR', tag: '写实 · 强触发', desc: '多颗粒脆裂 + 近场真实橡木砧板' },
@@ -62,6 +68,53 @@ const BUBBLE_LYDIAN_MIDI = [
   81, 83, 84, 86, 88,
   90, 91, 93, 95, 96,
   98, 100,
+];
+
+// Lush liquid Fmaj7/9 dewdrop scale for soft bouncy jelly/mochi
+const JELLY_MOCHI_MIDI = [
+  65, 67, 69, 72, 74,
+  76, 77, 79, 81, 84,
+  86, 88, 89, 91, 93,
+  96, 98,
+];
+
+// Crisp sparkling Gmaj9 icy celesta scale for rock candy crackle
+const ICE_CRACKLE_MIDI = [
+  67, 71, 74, 76, 78,
+  79, 83, 86, 88, 90,
+  91, 95, 98, 100, 102,
+  103,
+];
+
+// Warm serene D Gong pentatonic scale for Hetian jade stone chimes
+const JADE_CHIME_MIDI = [
+  62, 64, 66, 69, 71,
+  74, 76, 78, 81, 83,
+  86, 88, 90, 93, 95,
+  98,
+];
+
+// Warm low-mid C Add9 woody undertone scale for kinetic sand crunch
+const KINETIC_WOOD_MIDI = [
+  60, 62, 64, 67, 69,
+  72, 74, 76, 79, 81,
+  84, 86, 88, 91,
+];
+
+// Clear translucent Em9 / Cmaj9 raindrop scale for celadon porcelain
+const PORCELAIN_RAIN_MIDI = [
+  64, 67, 69, 71, 74,
+  76, 79, 81, 83, 86,
+  88, 91, 93, 95, 98,
+  100,
+];
+
+// Euphoric Dmaj9 Swiss steel-comb music box scale
+const CANDY_MUSICBOX_MIDI = [
+  69, 73, 74, 76, 78,
+  81, 85, 86, 88, 90,
+  93, 97, 98, 100, 102,
+  105,
 ];
 
 function midiToHz(midi: number): number {
@@ -312,18 +365,24 @@ function scheduleNoiseBurst(
   amp: number,
   offsetSeed: number,
   filterType: BiquadFilterType = 'bandpass',
+  freqEnd?: number,
+  attack = 0.0006,
 ): void {
   const src = ctx.createBufferSource();
   src.buffer = getNoiseBuffer(ctx);
 
+  const nyq = ctx.sampleRate * 0.45;
   const flt = ctx.createBiquadFilter();
   flt.type = filterType;
-  flt.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.45, freq), t0);
+  flt.frequency.setValueAtTime(Math.min(nyq, Math.max(60, freq)), t0);
+  if (freqEnd !== undefined && freqEnd !== freq) {
+    flt.frequency.exponentialRampToValueAtTime(Math.min(nyq, Math.max(60, freqEnd)), t0 + dur);
+  }
   flt.Q.setValueAtTime(Q, t0);
 
   const g = ctx.createGain();
   g.gain.setValueAtTime(0.0001, t0);
-  g.gain.linearRampToValueAtTime(amp, t0 + 0.0006);
+  g.gain.linearRampToValueAtTime(amp, t0 + attack);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
   const offset = ((Math.abs(offsetSeed) * 19) % 37) * 0.01;
@@ -331,6 +390,42 @@ function scheduleNoiseBurst(
   flt.connect(g);
   g.connect(dest);
   src.start(t0, offset, dur + 0.012);
+}
+
+/**
+ * 3-segment damped elastic pitch wobble oscillator for soft, juicy gelatin/mochi bounce.
+ */
+function scheduleJellyWobbleTone(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  t0: number,
+  f0: number,
+  fDip: number,
+  fRebound: number,
+  fEnd: number,
+  dur: number,
+  amp: number,
+  attack = 0.0038,
+): void {
+  const nyq = ctx.sampleRate * 0.45;
+  const clampF = (f: number) => Math.min(nyq, Math.max(24, f));
+
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(clampF(f0), t0);
+  osc.frequency.exponentialRampToValueAtTime(clampF(fDip), t0 + dur * 0.22);
+  osc.frequency.exponentialRampToValueAtTime(clampF(fRebound), t0 + dur * 0.58);
+  osc.frequency.exponentialRampToValueAtTime(clampF(fEnd), t0 + dur);
+
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(amp, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  osc.connect(g);
+  g.connect(dest);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.018);
 }
 
 function scheduleTone(
@@ -441,6 +536,134 @@ export function triggerSoundEvent(
     return;
   }
 
+  if (style === 'jelly-mochi') {
+    // Q-Elastic Soft Mochi Jelly (wet smooth shear glide + pillowy gelatin bounce + lush Fmaj7 dewdrops)
+    const shearDur = Math.max(0.016, Math.min(0.042, ev.cutInterval * 0.58));
+    scheduleNoiseBurst(
+      ctx,
+      target,
+      t0,
+      (2450 + prog * 700) * hiWarmth * rrFilt,
+      3.8 * qSoft,
+      shearDur,
+      0.22 * masterGain,
+      seed,
+      'bandpass',
+      780 * rrFilt,
+      0.0035,
+    );
+    const boingDur = Math.max(0.028, Math.min(0.115, ev.cutInterval * 0.85 + 0.028)) * grainBodyMul;
+    const fBase = (182 + prog * 115 + (ev.cutIndex % 3) * 14) * rrPitch;
+    scheduleJellyWobbleTone(
+      ctx,
+      target,
+      t0 + 0.002,
+      fBase * 1.12,
+      fBase * 0.74,
+      fBase * 1.38,
+      fBase * 0.96,
+      boingDur,
+      0.52 * masterGain,
+      0.0042,
+    );
+    const freq = pickScaleFrequency(ev, JELLY_MOCHI_MIDI) * rrPitch;
+    const dropDur = Math.max(0.020, Math.min(0.055, ev.cutInterval * 0.52));
+    scheduleTone(ctx, target, t0 + 0.004, freq * 0.58, freq * 1.01, dropDur, 0.24 * masterGain, 'sine', 0.003);
+    const tailDur = Math.max(0.042, Math.min(0.28, ev.cutInterval * 1.45 + 0.04));
+    scheduleTone(ctx, target, t0 + 0.003, freq, freq * 0.996, tailDur, 0.27 * masterGain, 'sine', 0.0045);
+    if (isStrongGrain) {
+      scheduleTone(ctx, target, t0 + 0.004, freq * 2.0, freq * 1.995, Math.min(0.075, tailDur * 0.4), 0.065 * hiWarmth * masterGain, 'sine', 0.004);
+    }
+    return;
+  }
+
+  if (style === 'ice-crackle') {
+    // Crackle Rock Candy (dual-stage icy crystal snap + tight body + Gmaj9 frozen celesta)
+    const snapDur = Math.max(0.007, Math.min(0.015, ev.cutInterval * 0.30));
+    scheduleNoiseBurst(ctx, target, t0, (5800 + prog * 1800) * hiWarmth * rrFilt, 3.6 * qSoft, snapDur, 0.44 * masterGain, seed);
+    if (ev.cutInterval > 0.055) {
+      scheduleNoiseBurst(ctx, target, t0 + 0.0024, (9000 + prog * 1200) * hiWarmth * rrFilt, 4.4 * qSoft, 0.009, 0.28 * hiWarmth * masterGain, seed + 5);
+    }
+    const bodyDur = Math.max(0.012, Math.min(0.036, ev.cutInterval * 0.48)) * grainBodyMul;
+    scheduleTone(ctx, target, t0 + 0.0008, (345 + prog * 150) * rrPitch, (118 + prog * 55) * rrPitch, bodyDur, 0.34 * masterGain, 'triangle', 0.0005);
+
+    const freq = pickScaleFrequency(ev, ICE_CRACKLE_MIDI) * rrPitch;
+    const bellDur = Math.max(0.038, Math.min(0.32, ev.cutInterval * 1.55 + 0.04));
+    scheduleTone(ctx, target, t0, freq, freq, bellDur, 0.29 * masterGain, 'sine', 0.0005);
+    scheduleTone(ctx, target, t0, freq * 2.0, freq * 2.0, Math.min(0.10, bellDur * 0.45), 0.12 * hiWarmth * masterGain, 'sine', 0.0004);
+    if (isStrongGrain) {
+      scheduleTone(ctx, target, t0, freq * 3.01, freq * 3.01, 0.042, 0.062 * hiWarmth * masterGain, 'sine', 0.0003);
+    }
+    return;
+  }
+
+  if (style === 'jade-chime') {
+    // Warm Hetian Jade Chime (rounded dual-modal jade bead click + D Gong pentatonic stone resonance)
+    const clickDur = Math.max(0.012, Math.min(0.024, ev.cutInterval * 0.42));
+    scheduleNoiseBurst(ctx, target, t0, (1880 + prog * 700) * hiWarmth * rrFilt, 6.2 * qSoft, clickDur, 0.30 * masterGain, seed, 'bandpass', undefined, 0.0014);
+    scheduleNoiseBurst(ctx, target, t0, (3400 + prog * 900) * hiWarmth * rrFilt, 5.5 * qSoft, clickDur * 0.75, 0.19 * hiWarmth * masterGain, seed + 3, 'bandpass', undefined, 0.0012);
+
+    const freq = pickScaleFrequency(ev, JADE_CHIME_MIDI) * rrPitch;
+    const resDur = Math.max(0.056, Math.min(0.46, ev.cutInterval * 1.9 + 0.06));
+    scheduleTone(ctx, target, t0, freq, freq * 0.999, resDur, 0.36 * masterGain, 'sine', 0.0016);
+    scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.498, Math.min(0.09, resDur * 0.35) * grainBodyMul, 0.16 * masterGain, 'sine', 0.002);
+    scheduleTone(ctx, target, t0, freq * 2.752, freq * 2.75, Math.min(0.11, resDur * 0.32), 0.095 * hiWarmth * masterGain, 'sine', 0.001);
+    return;
+  }
+
+  if (style === 'kinetic-crunch') {
+    // Compacted Kinetic Sand Crunch (cascading silica granules + soft sandy cushion + warm wooden pulse)
+    const offsets =
+      ev.cutInterval > 0.14
+        ? [0, 0.0032, 0.0074, 0.0125, 0.0185]
+        : ev.cutInterval > 0.06
+          ? [0, 0.003, 0.0068]
+          : [0, 0.0025];
+    offsets.forEach((off, gi) => {
+      const gf = (1950 + gi * 760 + prog * 950) * hiWarmth * rrFilt;
+      const gAmp = (0.48 - gi * 0.055) * masterGain;
+      scheduleNoiseBurst(ctx, target, t0 + off, gf, (2.4 + gi * 0.35) * qSoft, 0.014, gAmp, seed + gi * 7, 'bandpass', gf * 0.86, 0.0008);
+    });
+    const thumpDur = Math.max(0.018, Math.min(0.065, ev.cutInterval * 0.65)) * grainBodyMul;
+    scheduleTone(ctx, target, t0 + 0.003, (158 + prog * 55) * rrPitch, (66 + prog * 28) * rrPitch, thumpDur, 0.44 * masterGain, 'triangle', 0.0025);
+    const freq = pickScaleFrequency(ev, KINETIC_WOOD_MIDI) * rrPitch;
+    const woodDur = Math.max(0.030, Math.min(0.16, ev.cutInterval * 1.1));
+    scheduleTone(ctx, target, t0 + 0.002, freq * 0.5, freq * 0.498, woodDur, 0.17 * masterGain, 'sine', 0.002);
+    return;
+  }
+
+  if (style === 'porcelain-rain') {
+    // Celadon Porcelain Raindrop (dual high-Q teacup rim tap + upward droplet chirp + Em9/Cmaj9 glow)
+    scheduleTone(ctx, target, t0, (2380 + prog * 680) * hiWarmth * rrPitch, (2340 + prog * 660) * hiWarmth * rrPitch, 0.018, 0.22 * hiWarmth * masterGain, 'sine', 0.0004);
+    scheduleNoiseBurst(ctx, target, t0, (4550 + prog * 1300) * hiWarmth * rrFilt, 5.8 * qSoft, 0.009, 0.32 * masterGain, seed);
+
+    const freq = pickScaleFrequency(ev, PORCELAIN_RAIN_MIDI) * rrPitch;
+    const dropDur = Math.max(0.016, Math.min(0.034, ev.cutInterval * 0.45));
+    scheduleTone(ctx, target, t0 + 0.001, freq * 0.68, freq * 1.05, dropDur, 0.28 * masterGain, 'sine', 0.0008);
+    const tailDur = Math.max(0.042, Math.min(0.30, ev.cutInterval * 1.5 + 0.04));
+    scheduleTone(ctx, target, t0, freq, freq, tailDur, 0.28 * masterGain, 'sine', 0.0006);
+    if (isStrongGrain) {
+      scheduleTone(ctx, target, t0, freq * 2.96, freq * 2.96, 0.048, 0.088 * hiWarmth * masterGain, 'sine', 0.0004);
+    }
+    return;
+  }
+
+  if (style === 'candy-musicbox') {
+    // Swiss Candy Music Box (brushed-steel comb pluck + walnut box body + authentic steel tine partials)
+    scheduleNoiseBurst(ctx, target, t0, (4300 + prog * 1800) * hiWarmth * rrFilt, 4.2 * qSoft, 0.008, 0.34 * masterGain, seed);
+    const bodyDur = Math.max(0.014, Math.min(0.042, ev.cutInterval * 0.5)) * grainBodyMul;
+    scheduleTone(ctx, target, t0, (225 + prog * 85) * rrPitch, (108 + prog * 45) * rrPitch, bodyDur, 0.24 * masterGain, 'triangle', 0.0006);
+
+    const freq = pickScaleFrequency(ev, CANDY_MUSICBOX_MIDI) * rrPitch;
+    const boxDur = Math.max(0.044, Math.min(0.38, ev.cutInterval * 1.7 + 0.05));
+    scheduleTone(ctx, target, t0, freq, freq, boxDur, 0.31 * masterGain, 'sine', 0.0004);
+    scheduleTone(ctx, target, t0, freq * 2.98, freq * 2.98, Math.min(0.11, boxDur * 0.42), 0.125 * hiWarmth * masterGain, 'sine', 0.0003);
+    if (isStrongGrain) {
+      scheduleTone(ctx, target, t0, freq * 6.18, freq * 6.18, 0.028, 0.052 * hiWarmth * masterGain, 'sine', 0.0002);
+    }
+    return;
+  }
+
   if (style === 'crystal') {
     // Crystal Candy / Glass Marimba
     const snapDur = Math.max(0.008, Math.min(0.017, ev.cutInterval * 0.35));
@@ -547,9 +770,21 @@ function triggerWhoosh(
   const speedLift = 1 + Math.max(0, Math.min(1, globalProgress)) * 0.24;
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
-  bp.Q.setValueAtTime(style === 'bamboo' ? 3.2 : 2.6, t0);
-  bp.frequency.setValueAtTime((style === 'bubble' ? 900 : 680) * speedLift, t0);
-  bp.frequency.exponentialRampToValueAtTime((style === 'crystal' ? 2700 : 2150) * speedLift, t0 + dur * 0.45);
+  bp.Q.setValueAtTime(style === 'bamboo' || style === 'jade-chime' ? 3.2 : 2.6, t0);
+  const startF =
+    style === 'jelly-mochi'
+      ? 520
+      : style === 'bubble' || style === 'porcelain-rain'
+        ? 880
+        : 680;
+  const peakF =
+    style === 'crystal' || style === 'ice-crackle' || style === 'candy-musicbox'
+      ? 2750
+      : style === 'jelly-mochi'
+        ? 1650
+        : 2150;
+  bp.frequency.setValueAtTime(startF * speedLift, t0);
+  bp.frequency.exponentialRampToValueAtTime(peakF * speedLift, t0 + dur * 0.45);
   bp.frequency.exponentialRampToValueAtTime(860 * speedLift, t0 + dur);
 
   const g = ctx.createGain();
@@ -574,6 +809,12 @@ function triggerFinaleChord(
 
   const chords: Record<Exclude<SoundStyle, 'crispy-asmr' | 'mute'>, number[]> = {
     bamboo: [74, 81, 86, 91, 93],
+    'jelly-mochi': [65, 72, 76, 79, 81, 86],
+    'ice-crackle': [71, 74, 78, 81, 86, 91],
+    'jade-chime': [62, 69, 74, 78, 81, 86],
+    'kinetic-crunch': [60, 67, 72, 74],
+    'porcelain-rain': [64, 71, 74, 79, 83, 88],
+    'candy-musicbox': [69, 73, 76, 81, 86, 90],
     crystal: [72, 79, 83, 86, 91],
     mahjong: [72, 79, 84],
     bubble: [72, 76, 78, 83, 88],
@@ -582,10 +823,14 @@ function triggerFinaleChord(
 
   const notes = chords[style];
   notes.forEach((midi, idx) => {
-    const start = t0 + idx * 0.036;
-    const dur = 1.18 - idx * 0.09;
-    const amp = style === 'mahjong' ? 0.075 : 0.11;
-    scheduleTone(ctx, target, start, midiToHz(midi), midiToHz(midi), dur, amp, 'sine', 0.008);
+    const start = t0 + idx * 0.038;
+    const dur = style === 'jade-chime' ? 1.52 - idx * 0.06 : 1.18 - idx * 0.07;
+    const amp = style === 'mahjong' || style === 'kinetic-crunch' ? 0.068 : 0.105;
+    const atk = style === 'jelly-mochi' ? 0.012 : 0.007;
+    scheduleTone(ctx, target, start, midiToHz(midi), midiToHz(midi), dur, amp, 'sine', atk);
+    if (style === 'candy-musicbox' || style === 'ice-crackle') {
+      scheduleTone(ctx, target, start, midiToHz(midi) * 2.0, midiToHz(midi) * 2.0, dur * 0.45, amp * 0.30, 'sine', 0.004);
+    }
   });
 }
 

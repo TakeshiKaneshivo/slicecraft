@@ -23,6 +23,8 @@ uniform vec4 uTablePbrParams; // (shininess, specStrength, reliefStrength, expos
 uniform vec2 uSlabHalfSize;
 uniform float uSlabHeight;
 uniform vec2 uBoardRotCS;
+uniform sampler2D uTexAfter;
+uniform float uMaterialStyle;
 
 varying vec3 vWorldPos;
 
@@ -146,7 +148,8 @@ void main() {
   vec2 shadowOffset = (-L.xz / max(0.25, L.y)) * uSlabHeight;
   vec2 localShadowP = toSlabLocalXZ(wp - shadowOffset, cb, sb);
   float sdShadow = roundedBoxSd(localShadowP, uSlabHalfSize + vec2(0.02), 0.06);
-  float dropShadow = 1.0 - (1.0 - smoothstep(-0.04, 0.29, sdShadow)) * 0.54;
+  float shadowCov = 1.0 - smoothstep(-0.04, 0.29, sdShadow);
+  float dropShadow = 1.0 - shadowCov * 0.54;
 
   vec2 localBaseP = toSlabLocalXZ(wp, cb, sb);
   float sdBase = roundedBoxSd(localBaseP, uSlabHalfSize, 0.05);
@@ -156,14 +159,45 @@ void main() {
   // Dynamic dual-hand (right bent arm + left stabilizing hand) shadow cast onto tabletop
   float knifeShadow = computeKnifeShadow(vWorldPos);
 
-  float totalDirectVis = dropShadow * knifeShadow;
-  float totalAmbientVis = tightAO * wideAO * (0.52 + 0.48 * knifeShadow);
+  // Physically-grounded translucent colored caustic shadow for Jelly (1), Rock Candy (2), and Warm Jade (7)!
+  vec3 directShadowTint = vec3(dropShadow);
+  vec3 causticAdd = vec3(0.0);
+  float effTightAO = tightAO;
+  if (shadowCov > 0.002) {
+    bool isJelly = (uMaterialStyle > 0.5 && uMaterialStyle < 1.5);
+    bool isCandy = (uMaterialStyle > 1.5 && uMaterialStyle < 2.5);
+    bool isJade  = (uMaterialStyle > 6.5 && uMaterialStyle < 7.5);
+    if (isJelly || isCandy || isJade) {
+      vec2 edgeUv = clamp(localShadowP / (2.0 * uSlabHalfSize) + 0.5, 0.003, 0.997);
+      vec3 edgeCol = srgbToLinear(texture2D(uTexAfter, edgeUv).rgb);
+      float causticRim = shadowCov * smoothstep(-0.02, 0.12, sdBase) * (1.0 - smoothstep(0.08, 0.30, sdBase));
+      if (isJelly) {
+        vec3 jellyTint = mix(vec3(0.46), pow(max(edgeCol, vec3(0.01)), vec3(0.64)) * 1.44, 0.86);
+        directShadowTint = mix(vec3(1.0), clamp(jellyTint * 0.72, vec3(0.32), vec3(1.05)), shadowCov * 0.70);
+        causticAdd = albedo * jellyTint * causticRim * 0.52 * knifeShadow * lightFalloff;
+        effTightAO = mix(1.0, tightAO, 0.58);
+      } else if (isCandy) {
+        vec3 iceTint = mix(edgeCol, vec3(0.95, 0.98, 1.0), 0.55);
+        directShadowTint = vec3(1.0 - shadowCov * 0.42);
+        causticAdd = albedo * iceTint * causticRim * 0.24 * knifeShadow * lightFalloff;
+        effTightAO = mix(1.0, tightAO, 0.76);
+      } else {
+        vec3 jadeTint = mix(vec3(0.46), pow(max(edgeCol, vec3(0.01)), vec3(0.76)), 0.55);
+        directShadowTint = mix(vec3(1.0), clamp(jadeTint * 0.68, vec3(0.38), vec3(0.92)), shadowCov * 0.52);
+        causticAdd = albedo * jadeTint * causticRim * 0.14 * knifeShadow * lightFalloff;
+        effTightAO = mix(1.0, tightAO, 0.80);
+      }
+    }
+  }
+
+  vec3 totalDirectVis = directShadowTint * knifeShadow;
+  float totalAmbientVis = effTightAO * wideAO * (0.52 + 0.48 * knifeShadow);
 
   vec3 ambientCol = albedo * 0.34 * lightFalloff * totalAmbientVis;
-  vec3 directCol  = albedo * (diffuseTerm - 0.34 * lightFalloff) * totalDirectVis * tightAO;
-  vec3 specCol    = vec3(1.0, 0.97, 0.93) * spec * totalDirectVis * tightAO;
+  vec3 directCol  = albedo * (diffuseTerm - 0.34 * lightFalloff) * totalDirectVis * effTightAO;
+  vec3 specCol    = vec3(1.0, 0.97, 0.93) * spec * totalDirectVis * effTightAO;
 
-  vec3 finalLinear = ambientCol + directCol + specCol;
+  vec3 finalLinear = ambientCol + directCol + specCol + causticAdd;
   gl_FragColor = vec4(max(finalLinear, vec3(0.0)), 1.0);
 }
 `;
@@ -193,6 +227,8 @@ export interface TableUniforms {
   uTablePbrParams: THREE.IUniform<THREE.Vector4>;
   uSlabHalfSize: THREE.IUniform<THREE.Vector2>;
   uSlabHeight: THREE.IUniform<number>;
+  uTexAfter: THREE.IUniform<THREE.Texture>;
+  uMaterialStyle: THREE.IUniform<number>;
 }
 
 function createPlaceholderTexture(): THREE.DataTexture {
@@ -203,6 +239,7 @@ function createPlaceholderTexture(): THREE.DataTexture {
 
 export function createTableMaterial(
   sharedSlab: SlabUniforms,
+  initialMaterialIndex = 0,
 ): { material: THREE.ShaderMaterial; uniforms: TableUniforms; placeholderTex: THREE.DataTexture } {
   const placeholderTex = createPlaceholderTexture();
   const uniforms: TableUniforms = {
@@ -229,6 +266,8 @@ export function createTableMaterial(
     uTablePbrParams: { value: new THREE.Vector4(34.0, 0.16, 0.58, 1.0) },
     uSlabHalfSize: { value: new THREE.Vector2(SLAB_HALF, SLAB_HALF) },
     uSlabHeight: { value: SLAB_HEIGHT },
+    uTexAfter: sharedSlab.uTexAfter,
+    uMaterialStyle: { value: initialMaterialIndex },
   };
 
   const material = new THREE.ShaderMaterial({

@@ -51,6 +51,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   onAuditionSound,
 }) => {
   const [auditioning, setAuditioning] = useState(false);
+  const [auditioningId, setAuditioningId] = useState<SoundStyle | null>(null);
   const [soundMenuOpen, setSoundMenuOpen] = useState(false);
   const timerRef = useRef<number | null>(null);
   const soundMenuRef = useRef<HTMLDivElement | null>(null);
@@ -86,14 +87,21 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   const activeSoundMeta =
     SOUND_PRESETS.find((s) => s.id === soundStyle) ?? SOUND_PRESETS[0];
 
-  const handleAudition = () => {
-    onAuditionSound(soundStyle);
+  const triggerAudition = (targetStyle: SoundStyle) => {
+    if (targetStyle === 'mute') return;
+    onAuditionSound(targetStyle);
     setAuditioning(true);
+    setAuditioningId(targetStyle);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       setAuditioning(false);
+      setAuditioningId(null);
       timerRef.current = null;
     }, 650);
+  };
+
+  const handleAudition = () => {
+    triggerAudition(soundStyle);
   };
 
   return (
@@ -269,15 +277,15 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
             <div
               role="listbox"
               aria-label="落刀 ASMR 音效列表"
-              className="liquid-glass absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-2xl p-1.5 shadow-xl max-h-[280px] overflow-y-auto liquid-scroll"
+              className="liquid-glass absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-2xl p-1.5 shadow-xl max-h-[340px] overflow-y-auto liquid-scroll"
             >
               <div className="relative z-10 flex flex-col gap-1">
                 {SOUND_PRESETS.map((opt) => {
                   const active = opt.id === soundStyle;
+                  const isRowAuditioning = auditioningId === opt.id;
                   return (
-                    <button
+                    <div
                       key={opt.id}
-                      type="button"
                       role="option"
                       aria-selected={active}
                       onClick={() => {
@@ -303,10 +311,29 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                             {opt.tag}
                           </span>
                         </div>
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {opt.id !== 'mute' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                triggerAudition(opt.id);
+                              }}
+                              title={`试听 ${opt.label}`}
+                              className={`inline-flex items-center justify-center h-5 w-5 rounded-md border transition cursor-pointer ${
+                                isRowAuditioning
+                                  ? 'bg-blue-600 text-white border-blue-600'
+                                  : 'bg-white/80 text-blue-700 border-blue-200/80 hover:bg-blue-50'
+                              }`}
+                            >
+                              <Volume2 className={`h-3 w-3 ${isRowAuditioning ? 'animate-pulse' : ''}`} />
+                            </button>
+                          )}
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
+                        </div>
                       </div>
                       <p className="text-xs text-slate-500 leading-snug mt-0.5">{opt.desc}</p>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

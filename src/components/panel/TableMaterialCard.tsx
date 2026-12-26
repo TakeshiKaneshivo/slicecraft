@@ -167,8 +167,18 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
                 } flex items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 disabled:opacity-40 cursor-pointer`}
               >
                 <span
-                  className="h-3.5 w-3.5 rounded-full shrink-0 ring-1 ring-black/15"
-                  style={{ background: opt.swatchGradient }}
+                  className="h-4 w-4 rounded-[5px] shrink-0 relative overflow-hidden"
+                  style={{
+                    background: opt.swatchGradient,
+                    boxShadow:
+                      opt.id === 'jelly'
+                        ? 'inset 0 1px 1.5px rgba(255,255,255,0.85), inset 0 -1.5px 2px rgba(254,205,211,0.72), 0 1px 2.5px rgba(190,18,60,0.28)'
+                        : opt.id === 'ceramic' || opt.id === 'jade-stone' || opt.id === 'sugar-frost'
+                          ? 'inset 0 1px 1.5px rgba(255,255,255,0.82), inset 0 -1px 1.5px rgba(15,23,42,0.18), 0 1px 2px rgba(15,23,42,0.14)'
+                          : opt.id === 'metallic-candy'
+                            ? 'inset 0 1px 1px rgba(255,255,255,0.7), inset 0 -1px 1px rgba(15,23,42,0.38), 0 1px 2px rgba(15,23,42,0.18)'
+                            : 'inset 0 1px 1px rgba(255,255,255,0.28), inset 0 -1px 1.5px rgba(15,23,42,0.26), 0 1px 1.5px rgba(15,23,42,0.12)',
+                  }}
                 />
                 <span
                   className={`text-xs whitespace-nowrap ${

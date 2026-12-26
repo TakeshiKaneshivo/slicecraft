@@ -33,6 +33,12 @@ export type TurnMode = 'board-turn' | 'wrist-turn';
 export type InterludeType = 'flick' | 'inspect' | 'regrip' | 'sweep';
 export type SoundStyle =
   | 'bamboo'
+  | 'jelly-mochi'
+  | 'ice-crackle'
+  | 'jade-chime'
+  | 'kinetic-crunch'
+  | 'porcelain-rain'
+  | 'candy-musicbox'
   | 'crystal'
   | 'mahjong'
   | 'crispy-asmr'
