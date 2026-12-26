@@ -406,4 +406,49 @@ export async function encodeMinimalSilentAudio(
   await audioEncoder.flush();
 }
 
+/**
+ * Wraps `muxer.addAudioChunkRaw` to align AAC track duration cleanly with the exact video duration:
+ * normalizes timestamps to start at 0, drops trailing encoder-flush silence frames starting at or
+ * after `maxDurationUs`, and clamps the final straddling frame's container duration without altering
+ * compressed AAC frame bytes.
+ */
+export function createBoundedAudioMuxCallback(
+  muxer: Mp4ArrayMuxer,
+  maxDurationUs: number,
+  sampleRate: number,
+): (chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata) => void {
+  const defaultFrameDurUs = Math.round((1024 / Math.max(1, sampleRate)) * 1_000_000);
+  let firstTs: number | null = null;
+  let lastRelTs = 0;
+  let muxedCount = 0;
+
+  return (chunk, meta) => {
+    if (firstTs === null) {
+      firstTs = chunk.timestamp;
+    }
+    const rawRelTs = Math.max(0, chunk.timestamp - firstTs);
+    const relTs = muxedCount > 0 ? Math.max(lastRelTs, rawRelTs) : 0;
+
+    if (muxedCount > 0 && relTs >= maxDurationUs) {
+      return;
+    }
+
+    const rawDur =
+      typeof chunk.duration === 'number' && chunk.duration > 0
+        ? chunk.duration
+        : defaultFrameDurUs;
+    const remainingUs = maxDurationUs - relTs;
+    const effDur =
+      muxedCount > 0 && relTs + rawDur > maxDurationUs && remainingUs > 0
+        ? Math.max(1, Math.round(remainingUs))
+        : rawDur;
+
+    const data = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(data);
+    muxer.addAudioChunkRaw(data, chunk.type, relTs, effDur, meta);
+    lastRelTs = relTs;
+    muxedCount++;
+  };
+}
+
 export type Mp4ArrayMuxer = Muxer<ArrayBufferTarget>;

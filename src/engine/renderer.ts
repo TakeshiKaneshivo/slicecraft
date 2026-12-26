@@ -197,6 +197,7 @@ export class SliceSceneRenderer {
   private activePresetTableTex: THREE.Texture | null = null;
   private customTableAsset: CustomTableAsset | null = null;
   private tableStyle: TableStyle = 'oak-craft';
+  private loadedTableStyle: PresetTableStyle | null = null;
   private tableLoadVersion = 0;
   private pendingTablePromise: Promise<void> | null = null;
 
@@ -205,10 +206,12 @@ export class SliceSceneRenderer {
   private activeLeftHandColorTex: THREE.Texture | null = null;
   private activeLeftHandShadowTex: THREE.Texture | null = null;
   private handStyle: HandStyle = 'glove-chef';
+  private loadedHandStyle: HandStyle | null = null;
   private handLoadVersion = 0;
   private pendingHandPromise: Promise<void> | null = null;
 
   private materialStyle: MaterialStyle = 'jelly';
+  private loadedMaterialStyle: MaterialStyle | null = null;
   private materialIndex = 1;
   private activeMatDetailTex: THREE.Texture | null = null;
   private matLoadVersion = 0;
@@ -277,6 +280,11 @@ export class SliceSceneRenderer {
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
+    // Critical for multi-sample additive accumulation into accumRT:
+    // default autoClear=true wipes accumRT to black before every sample k, destroying all prior samples
+    // and causing 1/N brightness flicker when effectiveSamples changes dynamically per frame.
+    // Main 3D scene clears explicitly via clear(true, true, false) and scene.background; fullscreen quads overwrite.
+    this.renderer.autoClear = false;
 
     const initMeta = getTablePreset(tableStyle === 'custom' ? 'oak-craft' : tableStyle);
 
@@ -423,6 +431,7 @@ export class SliceSceneRenderer {
     if (assets.matDetailBitmap) {
       const tex = createMaterialDetailTextureFromSource(assets.matDetailBitmap, maxAniso);
       this.activeMatDetailTex = tex;
+      this.loadedMaterialStyle = materialStyle;
       this.slabUniforms.uMatDetailMap.value = tex;
       this.slabUniforms.uHasMatDetailMap.value = 1;
     }
@@ -430,6 +439,9 @@ export class SliceSceneRenderer {
     if (assets.tableBitmap) {
       const tex = createTableTextureFromSource(assets.tableBitmap, maxAniso);
       this.activePresetTableTex = tex;
+      if (tableStyle !== 'custom') {
+        this.loadedTableStyle = tableStyle;
+      }
       this.tableUniforms.uTableMap.value = tex;
       this.tableUniforms.uHasTableMap.value = 1;
       const pbr =
@@ -448,6 +460,7 @@ export class SliceSceneRenderer {
       );
       this.activeHandColorTex = colorTex;
       this.activeHandShadowTex = shadowTex;
+      this.loadedHandStyle = this.handStyle;
       this.handRig.uniforms.uHandMap.value = colorTex;
       this.handRig.uniforms.uHasHandMap.value = 1;
       this.slabUniforms.uHandShadowMap.value = shadowTex;
@@ -508,11 +521,11 @@ export class SliceSceneRenderer {
   }
 
   setMaterialStyle(style: MaterialStyle): Promise<void> {
-    if (
-      style === this.materialStyle &&
-      (this.activeMatDetailTex !== null || this.pendingMatPromise !== null)
-    ) {
-      return this.pendingMatPromise ?? Promise.resolve();
+    if (style === this.materialStyle) {
+      if (this.pendingMatPromise !== null) return this.pendingMatPromise;
+      if (this.loadedMaterialStyle === style && this.activeMatDetailTex !== null) {
+        return Promise.resolve();
+      }
     }
     this.materialStyle = style;
     const nextIdx = getMaterialStyleIndex(style);
@@ -545,13 +558,19 @@ export class SliceSceneRenderer {
         }
         const prev = this.activeMatDetailTex;
         this.activeMatDetailTex = texture;
+        this.loadedMaterialStyle = style;
         this.slabUniforms.uMatDetailMap.value = texture;
         this.slabUniforms.uHasMatDetailMap.value = 1;
         prev?.dispose();
         this.onAssetReady?.();
       })
       .catch(() => {
-        // Retain graceful procedural fallback if texture load fails
+        // Retain graceful procedural fallback if texture load fails; allow future retry
+      })
+      .finally(() => {
+        if (this.pendingMatPromise === p) {
+          this.pendingMatPromise = null;
+        }
       });
 
     this.pendingMatPromise = p;
@@ -575,11 +594,11 @@ export class SliceSceneRenderer {
   }
 
   setHandStyle(style: HandStyle): Promise<void> {
-    if (
-      style === this.handStyle &&
-      (this.activeHandColorTex !== null || this.pendingHandPromise !== null)
-    ) {
-      return this.pendingHandPromise ?? Promise.resolve();
+    if (style === this.handStyle) {
+      if (this.pendingHandPromise !== null) return this.pendingHandPromise;
+      if (this.loadedHandStyle === style && this.activeHandColorTex !== null) {
+        return Promise.resolve();
+      }
     }
     this.handStyle = style;
     const version = ++this.handLoadVersion;
@@ -602,6 +621,7 @@ export class SliceSceneRenderer {
         const prevShadow = this.activeHandShadowTex;
         this.activeHandColorTex = rightRes.colorTex;
         this.activeHandShadowTex = rightRes.shadowTex;
+        this.loadedHandStyle = style;
 
         this.handRig.uniforms.uHandMap.value = rightRes.colorTex;
         this.handRig.uniforms.uHasHandMap.value = 1;
@@ -633,7 +653,12 @@ export class SliceSceneRenderer {
         this.onAssetReady?.();
       })
       .catch(() => {
-        // Keep previous texture if loading fails
+        // Keep previous texture if loading fails; allow future retry
+      })
+      .finally(() => {
+        if (this.pendingHandPromise === p) {
+          this.pendingHandPromise = null;
+        }
       });
 
     this.pendingHandPromise = p;
@@ -678,12 +703,11 @@ export class SliceSceneRenderer {
   }
 
   setTableStyle(style: TableStyle): Promise<void> {
-    if (
-      style !== 'custom' &&
-      style === this.tableStyle &&
-      (this.activePresetTableTex !== null || this.pendingTablePromise !== null)
-    ) {
-      return this.pendingTablePromise ?? Promise.resolve();
+    if (style !== 'custom' && style === this.tableStyle) {
+      if (this.pendingTablePromise !== null) return this.pendingTablePromise;
+      if (this.loadedTableStyle === style && this.activePresetTableTex !== null) {
+        return Promise.resolve();
+      }
     }
     this.tableStyle = style;
     const version = ++this.tableLoadVersion;
@@ -692,8 +716,8 @@ export class SliceSceneRenderer {
       if (this.customTableAsset) {
         this.applyCustomTableActive();
       }
-      this.pendingTablePromise = Promise.resolve();
-      return this.pendingTablePromise;
+      this.pendingTablePromise = null;
+      return Promise.resolve();
     }
 
     const presetId: PresetTableStyle = style;
@@ -707,6 +731,7 @@ export class SliceSceneRenderer {
         }
         const prevTex = this.activePresetTableTex;
         this.activePresetTableTex = texture;
+        this.loadedTableStyle = presetId;
         this.tableUniforms.uTableMap.value = texture;
         this.tableUniforms.uHasTableMap.value = 1;
         this.tableUniforms.uTablePbrParams.value.set(...meta.pbrParams);
@@ -715,7 +740,12 @@ export class SliceSceneRenderer {
         this.onAssetReady?.();
       })
       .catch(() => {
-        // Retain procedural oak fallback
+        // Retain procedural oak fallback; allow future retry
+      })
+      .finally(() => {
+        if (this.pendingTablePromise === p) {
+          this.pendingTablePromise = null;
+        }
       });
 
     this.pendingTablePromise = p;
@@ -1022,7 +1052,7 @@ export class SliceSceneRenderer {
     const worldTravel =
       computeShutterMotionWorld(sA, sMid) + computeShutterMotionWorld(sMid, sB);
     const baseDist = this.aspectRatio === '9:16' ? 17.6 : 11.45;
-    const pxPerUnit = this.height / (2 * baseDist * TAN_HALF_FOV);
+    const pxPerUnit = (this.height * sMid.camera.zoomScale) / (2 * baseDist * TAN_HALF_FOV);
     const pixelSpan = worldTravel * pxPerUnit;
 
     const maxDim = Math.max(sMid.colsAfter, sMid.rowsAfter);

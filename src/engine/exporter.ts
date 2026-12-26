@@ -20,6 +20,7 @@ import type {
 import {
   buildExportFilename,
   computeExportBitrate,
+  createBoundedAudioMuxCallback,
   createFastYield,
   encodeAudioPcmToMuxer,
   encodeMinimalSilentAudio,
@@ -199,24 +200,46 @@ async function exportViaWorker(args: {
 
   return new Promise<ExportResult>((resolve, reject) => {
     let settled = false;
+    let terminated = false;
+    let terminateTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const cleanup = () => {
-      settled = true;
-      signal.removeEventListener('abort', handleAbort);
+    const terminateWorker = () => {
+      if (terminated) return;
+      terminated = true;
+      if (terminateTimer !== null) {
+        clearTimeout(terminateTimer);
+        terminateTimer = null;
+      }
       worker.onmessage = null;
       worker.onerror = null;
       worker.terminate();
     };
 
+    const cleanup = () => {
+      settled = true;
+      signal.removeEventListener('abort', handleAbort);
+      terminateWorker();
+    };
+
     const handleAbort = () => {
       if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', handleAbort);
+      // Give the worker a brief grace window to close VideoEncoder/AudioEncoder & dispose WebGL cleanly
+      // before terminating, while rejecting the caller immediately for instant UI response.
+      worker.onmessage = (ev: MessageEvent<WorkerToMainMessage>) => {
+        if (ev.data?.type === 'cancelled' || ev.data?.type === 'error' || ev.data?.type === 'done') {
+          terminateWorker();
+        }
+      };
+      worker.onerror = () => terminateWorker();
       try {
         const msg: MainToWorkerMessage = { type: 'cancel' };
         worker.postMessage(msg);
       } catch {
-        // ignore postMessage error
+        terminateWorker();
       }
-      cleanup();
+      terminateTimer = setTimeout(terminateWorker, 400);
       reject(new DOMException('Export cancelled', 'AbortError'));
     };
 
@@ -399,14 +422,15 @@ export async function exportSliceVideo(params: {
   }
 
   // Launch offline stereo audio synthesis immediately in parallel with GPU video rendering!
+  // Also synthesize audio for the MediaRecorder fallback when soundStyle !== 'mute'.
   const activeAudioConfig = probedVideo && soundStyle !== 'mute' ? audioConfig : null;
-  const audioPromise: Promise<AudioBuffer | null> = activeAudioConfig
-    ? renderOfflineAudioTrack(
-        schedule,
-        soundStyle,
-        activeAudioConfig.sampleRate,
-        resolvedTurnMode,
-      ).catch(() => null)
+  const shouldSynthesizeAudio =
+    soundStyle !== 'mute' && (Boolean(activeAudioConfig) || !probedVideo);
+  const audioSampleRate = activeAudioConfig?.sampleRate ?? 48000;
+  const audioPromise: Promise<AudioBuffer | null> = shouldSynthesizeAudio
+    ? renderOfflineAudioTrack(schedule, soundStyle, audioSampleRate, resolvedTurnMode).catch(
+        () => null,
+      )
     : Promise.resolve(null);
 
   let lastReportedFrame = 0;
@@ -473,6 +497,8 @@ export async function exportSliceVideo(params: {
       sceneRenderer,
       schedule,
       exportConfig,
+      audioPromise,
+      bitrate,
       width,
       height,
       fps,
@@ -556,10 +582,9 @@ async function exportViaWebCodecs(args: {
 
   let audioEncoder: AudioEncoder | null = null;
   if (willMuxAudio && audioConfig) {
+    const maxDurationUs = Math.round(schedule.duration * 1_000_000);
     audioEncoder = new AudioEncoder({
-      output: (chunk, meta) => {
-        muxer.addAudioChunk(chunk, meta);
-      },
+      output: createBoundedAudioMuxCallback(muxer, maxDurationUs, audioConfig.sampleRate),
       error: (err) => {
         encodeError = err instanceof Error ? err : new Error(String(err));
       },
@@ -733,6 +758,8 @@ async function exportViaMediaRecorder(args: {
   sceneRenderer: SliceSceneRenderer;
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
+  audioPromise: Promise<AudioBuffer | null>;
+  bitrate: number;
   width: number;
   height: number;
   fps: number;
@@ -745,6 +772,8 @@ async function exportViaMediaRecorder(args: {
     sceneRenderer,
     schedule,
     exportConfig,
+    audioPromise,
+    bitrate,
     width,
     height,
     fps,
@@ -755,27 +784,101 @@ async function exportViaMediaRecorder(args: {
   } = args;
 
   const canvas = sceneRenderer.renderer.domElement;
-  const mimeCandidates = [
+  const videoStream = canvas.captureStream(0);
+  const track = videoStream.getVideoTracks()[0] as MediaStreamTrack & {
+    requestFrame?: () => void;
+  };
+
+  // Attach offline-rendered stereo audio track if available and supported by the browser
+  let audioCtx: AudioContext | null = null;
+  let audioSource: AudioBufferSourceNode | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
+  let hasAudio = false;
+
+  const audioBuffer = await audioPromise;
+  if (signal.aborted) {
+    for (const t of videoStream.getTracks()) t.stop();
+    throw new DOMException('Export cancelled', 'AbortError');
+  }
+
+  let combinedStream: MediaStream = videoStream;
+  if (audioBuffer && typeof window !== 'undefined') {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      try {
+        audioCtx = new AudioCtx({ sampleRate: audioBuffer.sampleRate });
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+        audioDest = audioCtx.createMediaStreamDestination();
+        audioSource = audioCtx.createBufferSource();
+        audioSource.buffer = audioBuffer;
+        audioSource.connect(audioDest);
+        const audioTrack = audioDest.stream.getAudioTracks()[0];
+        if (audioTrack) {
+          combinedStream = new MediaStream([track, audioTrack]);
+          hasAudio = true;
+        }
+      } catch {
+        // Gracefully fall back to video-only recording if AudioContext capture is blocked
+        if (audioCtx) {
+          void audioCtx.close();
+          audioCtx = null;
+        }
+        audioSource = null;
+        audioDest = null;
+        combinedStream = videoStream;
+        hasAudio = false;
+      }
+    }
+  }
+
+  const audioMimeCandidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  const videoOnlyMimeCandidates = [
     'video/mp4;codecs=avc1.42E01E',
     'video/mp4',
     'video/webm;codecs=vp9',
     'video/webm;codecs=vp8',
     'video/webm',
   ];
-  const mimeType =
-    mimeCandidates.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) ??
+
+  const pickMime = (list: string[]) =>
+    list.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) ??
     'video/webm';
 
-  const stream = canvas.captureStream(0);
-  const track = stream.getVideoTracks()[0] as MediaStreamTrack & {
-    requestFrame?: () => void;
-  };
-  const chunks: BlobPart[] = [];
-  const recorder = new MediaRecorder(stream, {
-    mimeType,
-    videoBitsPerSecond: Math.round(exportConfig.bitrateMbps * 1_000_000),
-  });
+  let mimeType = pickMime(hasAudio ? audioMimeCandidates : videoOnlyMimeCandidates);
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(combinedStream, {
+      mimeType,
+      videoBitsPerSecond: bitrate,
+      ...(hasAudio ? { audioBitsPerSecond: 192_000 } : {}),
+    });
+  } catch {
+    // Fallback to video-only MediaRecorder if container rejects audio+video combination
+    hasAudio = false;
+    audioSource = null;
+    if (audioCtx) {
+      void audioCtx.close();
+      audioCtx = null;
+    }
+    combinedStream = videoStream;
+    mimeType = pickMime(videoOnlyMimeCandidates);
+    recorder = new MediaRecorder(combinedStream, {
+      mimeType,
+      videoBitsPerSecond: bitrate,
+    });
+  }
 
+  const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
@@ -784,60 +887,84 @@ async function exportViaMediaRecorder(args: {
     recorder.onstop = () => resolve();
   });
 
-  recorder.start();
-  const recordStartWall = performance.now();
-  const frameIntervalMs = 1000 / fps;
-  let lastReportWall = performance.now();
+  try {
+    recorder.start();
+    if (hasAudio && audioSource && audioCtx) {
+      audioSource.start(audioCtx.currentTime);
+    }
 
-  for (let i = 0; i < totalFrames; i++) {
-    if (signal.aborted) {
+    const recordStartWall = performance.now();
+    const frameIntervalMs = 1000 / fps;
+    let lastReportWall = performance.now();
+
+    for (let i = 0; i < totalFrames; i++) {
+      if (signal.aborted) {
+        if (recorder.state !== 'inactive') {
+          recorder.stop();
+          await stopped;
+        }
+        onProgress({
+          phase: 'cancelled',
+          currentFrame: i,
+          totalFrames,
+          elapsedMs: performance.now() - startWallMs,
+          etaMs: 0,
+        });
+        throw new DOMException('Export cancelled', 'AbortError');
+      }
+
+      const t = i / fps;
+      sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
+      track.requestFrame?.();
+
+      const now = performance.now();
+      if (now - lastReportWall >= 100 || i === totalFrames - 1) {
+        lastReportWall = now;
+        const elapsedMs = now - startWallMs;
+        const avg = elapsedMs / Math.max(1, i + 1);
+        onProgress({
+          phase: 'rendering',
+          currentFrame: i + 1,
+          totalFrames,
+          elapsedMs,
+          etaMs: avg * (totalFrames - 1 - i),
+          fpsRate: Math.round((i + 1) / Math.max(0.001, elapsedMs / 1000)),
+          isHardware: false,
+          usedWorker: false,
+          encoderName: `MediaRecorder (${mimeType.split(';')[0]}${hasAudio ? '+Audio' : ''})`,
+          encoderHasAudio: hasAudio,
+          mediaRecorderMime: mimeType.split(';')[0],
+        });
+      }
+
+      // Pace capture against wall-clock schedule so MediaRecorder timestamps match intended playback speed
+      const targetWall = recordStartWall + (i + 1) * frameIntervalMs;
+      const waitMs = targetWall - performance.now();
+      if (waitMs > 1) {
+        await new Promise((r) => setTimeout(r, Math.min(50, waitMs)));
+      } else if (i % 4 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    if (recorder.state !== 'inactive') {
       recorder.stop();
       await stopped;
-      onProgress({
-        phase: 'cancelled',
-        currentFrame: i,
-        totalFrames,
-        elapsedMs: performance.now() - startWallMs,
-        etaMs: 0,
-      });
-      throw new DOMException('Export cancelled', 'AbortError');
     }
-
-    const t = i / fps;
-    sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
-    track.requestFrame?.();
-
-    const now = performance.now();
-    if (now - lastReportWall >= 100 || i === totalFrames - 1) {
-      lastReportWall = now;
-      const elapsedMs = now - startWallMs;
-      const avg = elapsedMs / Math.max(1, i + 1);
-      onProgress({
-        phase: 'rendering',
-        currentFrame: i + 1,
-        totalFrames,
-        elapsedMs,
-        etaMs: avg * (totalFrames - 1 - i),
-        fpsRate: Math.round((i + 1) / Math.max(0.001, elapsedMs / 1000)),
-        isHardware: false,
-        usedWorker: false,
-        encoderName: `MediaRecorder (${mimeType.split(';')[0]})`,
-        mediaRecorderMime: mimeType.split(';')[0],
-      });
+  } finally {
+    try {
+      audioSource?.stop();
+      audioSource?.disconnect();
+    } catch {
+      // ignore if already stopped
     }
-
-    // Pace capture against wall-clock schedule so MediaRecorder timestamps match intended playback speed
-    const targetWall = recordStartWall + (i + 1) * frameIntervalMs;
-    const waitMs = targetWall - performance.now();
-    if (waitMs > 1) {
-      await new Promise((r) => setTimeout(r, Math.min(50, waitMs)));
-    } else if (i % 4 === 0) {
-      await new Promise((r) => setTimeout(r, 0));
+    if (audioCtx) {
+      void audioCtx.close();
+    }
+    for (const t of combinedStream.getTracks()) {
+      t.stop();
     }
   }
-
-  recorder.stop();
-  await stopped;
 
   const isMp4 = mimeType.includes('mp4');
   const blob = new Blob(chunks, { type: mimeType });
@@ -859,7 +986,8 @@ async function exportViaMediaRecorder(args: {
     fpsRate: Math.round(totalFrames / Math.max(0.001, durationMs / 1000)),
     isHardware: false,
     usedWorker: false,
-    encoderName: 'MediaRecorder',
+    encoderName: `MediaRecorder (${mimeType.split(';')[0]}${hasAudio ? '+Audio' : ''})`,
+    encoderHasAudio: hasAudio,
     mediaRecorderMime: mimeType.split(';')[0],
   });
 
@@ -874,7 +1002,7 @@ async function exportViaMediaRecorder(args: {
     usedWebCodecs: false,
     usedWorker: false,
     isHardware: false,
-    hasAudio: false,
+    hasAudio,
   };
 }
 

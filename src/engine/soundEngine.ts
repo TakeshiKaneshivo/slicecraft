@@ -1224,6 +1224,32 @@ function triggerFinaleChord(
   });
 }
 
+let cachedLimiterCurve: Float32Array<ArrayBuffer> | null = null;
+
+function getSafetyLimiterCurve(): Float32Array<ArrayBuffer> {
+  if (cachedLimiterCurve) return cachedLimiterCurve;
+  const n = 8193;
+  const mid = (n - 1) >> 1;
+  const curve = new Float32Array(n);
+  // Pre-attenuated by 0.5x before the WaveShaper so inputs up to +-2.0 (+6 dBFS) map across [-1, 1].
+  // Bit-transparent below 0.78, C1-smooth tanh soft-knee above 0.78 asymptotically capping at 0.93 (-0.63 dBFS).
+  const knee = 0.78;
+  const ceiling = 0.93;
+  const headroom = ceiling - knee;
+  for (let i = 0; i < n; i++) {
+    const u = ((i - mid) / mid) * 2.0;
+    const absU = Math.abs(u);
+    if (absU <= knee) {
+      curve[i] = u;
+    } else {
+      const shaped = knee + headroom * Math.tanh((absU - knee) / headroom);
+      curve[i] = u < 0 ? -shaped : shaped;
+    }
+  }
+  cachedLimiterCurve = curve;
+  return curve;
+}
+
 function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal: number) {
   // Gentle studio warmth high-shelf prevents ear fatigue during 30s–60s rapid ASMR crescendos
   const warmthShelf = ctx.createBiquadFilter();
@@ -1240,9 +1266,20 @@ function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal
 
   const master = ctx.createGain();
   master.gain.setValueAtTime(outputGainVal, 0);
+
+  // Transparent C1 soft-knee safety limiter prevents fast transient digital clipping (> 0 dBFS)
+  // in both real-time preview and offline MP4 AAC exports.
+  const limiterPre = ctx.createGain();
+  limiterPre.gain.setValueAtTime(0.5, 0);
+  const safetyLimiter = ctx.createWaveShaper();
+  safetyLimiter.curve = getSafetyLimiterCurve();
+  safetyLimiter.oversample = '2x';
+
   warmthShelf.connect(compressor);
   compressor.connect(master);
-  master.connect(ctx.destination);
+  master.connect(limiterPre);
+  limiterPre.connect(safetyLimiter);
+  safetyLimiter.connect(ctx.destination);
 
   const inputBus = ctx.createGain();
   inputBus.connect(warmthShelf);
@@ -1296,7 +1333,7 @@ export async function renderOfflineAudioTrack(
 
   const totalSamples = Math.ceil(schedule.duration * sampleRate);
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
-  const { inputBus, finaleBus } = createMasterBus(offline, style, 1.2);
+  const { inputBus, finaleBus } = createMasterBus(offline, style, 1.0);
 
   const events = buildSoundEvents(schedule, turnMode);
   for (const ev of events) {
@@ -1307,17 +1344,38 @@ export async function renderOfflineAudioTrack(
 
   const buffer = await offline.startRendering();
 
-  // Stage 4: Smooth 120ms raised-cosine fade-out guarantees exact zero ending (zero truncation pop)
-  const fadeSamples = Math.min(buffer.length, Math.round(sampleRate * 0.12));
-  if (fadeSamples > 0) {
-    const startIdx = buffer.length - fadeSamples;
+  // Stage 4: Leave a 60ms exact-zero tail cushion after a 120ms raised-cosine fade-out so AAC
+  // priming delay (~21–44ms) never truncates the audible tail when trimmed to exact video duration.
+  const cushionSamples = Math.min(buffer.length, Math.round(sampleRate * 0.06));
+  const fadeEnd = Math.max(0, buffer.length - cushionSamples);
+  const fadeSamples = Math.min(fadeEnd, Math.round(sampleRate * 0.12));
+  const fadeStart = fadeEnd - fadeSamples;
+
+  let maxPeak = 0;
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let k = 0; k < fadeSamples; k++) {
+      const w = 0.5 * (1 + Math.cos((Math.PI * k) / fadeSamples));
+      data[fadeStart + k] *= w;
+    }
+    for (let i = fadeEnd; i < data.length; i++) {
+      data[i] = 0;
+    }
+    for (let i = 0; i < fadeEnd; i++) {
+      const a = Math.abs(data[i]);
+      if (a > maxPeak) maxPeak = a;
+    }
+  }
+
+  // Reserve -1.0 dBFS true-peak headroom so lossy AAC inter-sample overshoot stays strictly clip-free
+  const targetPeakCeiling = 0.89125;
+  if (maxPeak > targetPeakCeiling) {
+    const normScale = targetPeakCeiling / maxPeak;
     for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
       const data = buffer.getChannelData(ch);
-      for (let k = 0; k < fadeSamples; k++) {
-        const w = 0.5 * (1 + Math.cos((Math.PI * k) / fadeSamples));
-        data[startIdx + k] *= w;
+      for (let i = 0; i < fadeEnd; i++) {
+        data[i] *= normScale;
       }
-      data[buffer.length - 1] = 0;
     }
   }
 
@@ -1336,7 +1394,7 @@ export class LiveAudioController {
   private timelineFinaleGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
   private shimmerGain: GainNode | null = null;
-  private auditionGain: GainNode | null = null;
+  private activeAudition: { outGain: GainNode; nodes: AudioNode[] } | null = null;
   private auditionTimer: number | null = null;
 
   private schedule: TimelineSchedule | null = null;
@@ -1436,20 +1494,32 @@ export class LiveAudioController {
       window.clearTimeout(this.auditionTimer);
       this.auditionTimer = null;
     }
-    if (this.auditionGain && this.ctx) {
-      const prev = this.auditionGain;
-      this.auditionGain = null;
+    if (this.activeAudition && this.ctx) {
+      const prev = this.activeAudition;
+      this.activeAudition = null;
       const now = this.ctx.currentTime;
-      prev.gain.cancelScheduledValues(now);
-      prev.gain.setValueAtTime(prev.gain.value, now);
-      prev.gain.linearRampToValueAtTime(0.0001, now + 0.025);
+      prev.outGain.gain.cancelScheduledValues(now);
+      prev.outGain.gain.setValueAtTime(prev.outGain.gain.value, now);
+      prev.outGain.gain.linearRampToValueAtTime(0.0001, now + 0.025);
       window.setTimeout(() => {
+        for (const node of prev.nodes) {
+          try {
+            node.disconnect();
+          } catch {
+            // ignore already disconnected
+          }
+        }
+      }, 50);
+    } else if (this.activeAudition) {
+      const prev = this.activeAudition;
+      this.activeAudition = null;
+      for (const node of prev.nodes) {
         try {
-          prev.disconnect();
+          node.disconnect();
         } catch {
           // ignore already disconnected
         }
-      }, 50);
+      }
     }
     if (this.isAuditioning) {
       this.isAuditioning = false;
@@ -1459,8 +1529,8 @@ export class LiveAudioController {
 
   /**
    * Plays an isolated ~3.6-second showcase snippet (heavy chop -> whoosh -> 4-beat -> rapid crescendo
-   * -> final cut -> outro turn -> harmonic bloom finale) using its own dry/wet send so it NEVER
-   * alters the active timeline reverb or overlaps live preview playback. Returns duration in ms.
+   * -> final cut -> outro turn -> harmonic bloom finale) using its own dry/wet/shimmer bus gated by
+   * a single output gain node so stop/restart cleanly silences and disconnects every node without bleed.
    */
   audition(style: SoundStyle): number {
     if (style === 'mute') return 0;
@@ -1472,20 +1542,24 @@ export class LiveAudioController {
     const now = this.ctx.currentTime;
     this.applyTimelineGain(now);
 
-    // Completely isolated audition dry/wet/shimmer bus (never touches shared this.wetGain / shimmerGain!)
+    // Unified output gate for ALL audition paths (dry + tabletop wet + finale shimmer)
+    const audOutGain = this.ctx.createGain();
+    audOutGain.gain.setValueAtTime(1.0, now);
+    audOutGain.connect(this.warmthShelf);
+
     const audMaster = this.ctx.createGain();
     audMaster.gain.setValueAtTime(1.0, now);
 
     const audDry = this.ctx.createGain();
     audDry.gain.setValueAtTime(1.0, now);
-    audDry.connect(this.warmthShelf);
+    audDry.connect(audOutGain);
 
     const audConv = this.ctx.createConvolver();
     audConv.buffer = getTabletopImpulse(this.ctx);
     const audWet = this.ctx.createGain();
     audWet.gain.setValueAtTime(style === 'musical' ? 0 : 0.19, now);
     audConv.connect(audWet);
-    audWet.connect(this.warmthShelf);
+    audWet.connect(audOutGain);
 
     audMaster.connect(audDry);
     audMaster.connect(audConv);
@@ -1501,10 +1575,21 @@ export class LiveAudioController {
       now,
     );
     audShimmerConv.connect(audShimmer);
-    audShimmer.connect(this.warmthShelf);
+    audShimmer.connect(audOutGain);
     audFinale.connect(audShimmerConv);
 
-    this.auditionGain = audMaster;
+    const auditionNodes: AudioNode[] = [
+      audMaster,
+      audFinale,
+      audDry,
+      audConv,
+      audWet,
+      audShimmerConv,
+      audShimmer,
+      audOutGain,
+    ];
+    const auditionHandle = { outGain: audOutGain, nodes: auditionNodes };
+    this.activeAudition = auditionHandle;
 
     const t0 = now + 0.025;
     const sweepStart = 1.18;
@@ -1560,28 +1645,24 @@ export class LiveAudioController {
       triggerSoundEvent(this.ctx, audMaster, ev, t0 + ev.time, style, audFinale);
     }
 
-    // Smoothly fade out audition gain over the final 100ms and restore live timeline
-    audMaster.gain.setValueAtTime(1.0, t0 + totalSec - 0.12);
-    audMaster.gain.linearRampToValueAtTime(0.0001, t0 + totalSec);
+    // Smoothly fade out the unified output gate (dry + wet + shimmer tail) over the final 120ms
+    audOutGain.gain.setValueAtTime(1.0, t0 + totalSec - 0.12);
+    audOutGain.gain.linearRampToValueAtTime(0.0001, t0 + totalSec);
 
     const durationMs = Math.round(totalSec * 1000);
     this.auditionTimer = window.setTimeout(() => {
       this.auditionTimer = null;
       this.isAuditioning = false;
       this.applyTimelineGain();
-      try {
-        audMaster.disconnect();
-        audFinale.disconnect();
-        audDry.disconnect();
-        audConv.disconnect();
-        audWet.disconnect();
-        audShimmerConv.disconnect();
-        audShimmer.disconnect();
-      } catch {
-        // ignore already disconnected
+      for (const node of auditionNodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // ignore already disconnected
+        }
       }
-      if (this.auditionGain === audMaster) {
-        this.auditionGain = null;
+      if (this.activeAudition === auditionHandle) {
+        this.activeAudition = null;
       }
     }, durationMs + 40);
 

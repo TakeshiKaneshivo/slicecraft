@@ -14,6 +14,7 @@ import type {
 } from './types';
 import {
   buildExportFilename,
+  createBoundedAudioMuxCallback,
   createFastYield,
   encodeAudioPcmToMuxer,
   encodeMinimalSilentAudio,
@@ -79,6 +80,7 @@ interface WorkerGlobalLike {
 const workerScope = self as unknown as WorkerGlobalLike;
 
 let cancelled = false;
+let cancelController: AbortController | null = null;
 let resolveAudio: ((payload: WorkerAudioPayload) => void) | null = null;
 let audioPayloadPromise: Promise<WorkerAudioPayload> | null = null;
 
@@ -105,6 +107,8 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
   let audioEncoder: AudioEncoder | null = null;
   const fastYield = createFastYield();
   let enteredFrameLoop = false;
+  let postCancelledAfterCleanup = false;
+  const cancelSignal = cancelController?.signal;
 
   try {
     if (typeof OffscreenCanvas === 'undefined' || typeof VideoEncoder === 'undefined') {
@@ -114,7 +118,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       throw new Error('AudioEncoder unavailable in Worker');
     }
     if (cancelled) {
-      workerScope.postMessage({ type: 'cancelled' });
+      postCancelledAfterCleanup = true;
       return;
     }
 
@@ -175,10 +179,9 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     encoder.configure(encoderConfig);
 
     if (willMuxAudio && audioConfig) {
+      const maxDurationUs = Math.round(schedule.duration * 1_000_000);
       audioEncoder = new AudioEncoder({
-        output: (chunk, meta) => {
-          muxer.addAudioChunk(chunk, meta);
-        },
+        output: createBoundedAudioMuxCallback(muxer, maxDurationUs, audioConfig.sampleRate),
         error: (err) => {
           encodeError = err instanceof Error ? err : new Error(String(err));
         },
@@ -198,7 +201,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
 
     for (let i = 0; i < totalFrames; i++) {
       if (cancelled) {
-        workerScope.postMessage({ type: 'cancelled' });
+        postCancelledAfterCleanup = true;
         return;
       }
       if (encodeError) throw encodeError;
@@ -207,7 +210,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         await waitForEncoderDrain(
           encoder,
           highWater,
-          undefined,
+          cancelSignal,
           () => cancelled,
           () => encodeError,
         );
@@ -296,6 +299,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         ch1: audio.ch1,
         sampleRate: audio.sampleRate,
         getEncodeError: () => encodeError,
+        signal: cancelSignal,
         isAborted: () => cancelled,
       });
       return true;
@@ -303,7 +307,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
 
     const [, hasAudioEncoded] = await Promise.all([encoder.flush(), encodeAudioTask()]);
     if (cancelled) {
-      workerScope.postMessage({ type: 'cancelled' });
+      postCancelledAfterCleanup = true;
       return;
     }
     if (encodeError) throw encodeError;
@@ -333,7 +337,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     );
   } catch (err) {
     if (cancelled || (err as DOMException)?.name === 'AbortError') {
-      workerScope.postMessage({ type: 'cancelled' });
+      postCancelledAfterCleanup = true;
     } else {
       workerScope.postMessage({
         type: 'error',
@@ -360,6 +364,9 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     sceneRenderer?.dispose();
     pyramid?.dispose();
     closePreloadedBitmaps(preloadedAssets);
+    if (postCancelledAfterCleanup) {
+      workerScope.postMessage({ type: 'cancelled' });
+    }
   }
 }
 
@@ -367,6 +374,7 @@ workerScope.onmessage = (ev: MessageEvent<MainToWorkerMessage>) => {
   const msg = ev.data;
   if (msg.type === 'cancel') {
     cancelled = true;
+    cancelController?.abort();
     resolveAudio?.({ sampleRate: 0, ch0: null, ch1: null });
     return;
   }
@@ -378,6 +386,7 @@ workerScope.onmessage = (ev: MessageEvent<MainToWorkerMessage>) => {
 
   if (msg.type === 'start') {
     cancelled = false;
+    cancelController = new AbortController();
     if (msg.payload.audioConfig) {
       audioPayloadPromise = new Promise<WorkerAudioPayload>((resolve) => {
         resolveAudio = resolve;

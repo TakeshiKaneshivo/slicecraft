@@ -166,6 +166,7 @@ export default function App() {
   const lastSoundStyleRef = useRef<SoundStyle>('jelly-mochi');
   const activeBlobUrlRef = useRef<string | null>(null);
   const pendingBlobUrlRef = useRef<string | null>(null);
+  const defaultDemoPromiseRef = useRef<Promise<void> | null>(null);
   const prevMaxGridRef = useRef<AnimationConfig['maxGrid']>(animConfig.maxGrid);
   const hasMountedSceneEffectsRef = useRef(false);
 
@@ -257,10 +258,17 @@ export default function App() {
 
     // Immediately upgrade from sync fallback to the curated photographic default portrait
     let disposed = false;
-    void loadDefaultDemoCanvas(512).then((portraitCanvas) => {
-      if (disposed || hasCustomImageRef.current) return;
-      rebuildPyramidFromSource(portraitCanvas, null, maxGridRef.current);
-    });
+    const demoPromise = loadDefaultDemoCanvas(512)
+      .then((portraitCanvas) => {
+        if (disposed || hasCustomImageRef.current) return;
+        rebuildPyramidFromSource(portraitCanvas, null, maxGridRef.current);
+      })
+      .finally(() => {
+        if (defaultDemoPromiseRef.current === demoPromise) {
+          defaultDemoPromiseRef.current = null;
+        }
+      });
+    defaultDemoPromiseRef.current = demoPromise;
 
     // Initial render + live audio controller (starts silently muted until user clicks speaker button)
     const audio = new LiveAudioController();
@@ -566,14 +574,21 @@ export default function App() {
     setCustomImage(null);
     setCropRect(null);
     hasCustomImageRef.current = false;
-    void loadDefaultDemoCanvas(512).then((demo) => {
-      if (hasCustomImageRef.current) return;
-      rebuildPyramidFromSource(demo, null, maxGridRef.current);
-      timeRef.current = 0;
-      setCurrentTime(0);
-      audioRef.current?.reset(0);
-      setIsPlaying(true);
-    });
+    const demoPromise = loadDefaultDemoCanvas(512)
+      .then((demo) => {
+        if (hasCustomImageRef.current) return;
+        rebuildPyramidFromSource(demo, null, maxGridRef.current);
+        timeRef.current = 0;
+        setCurrentTime(0);
+        audioRef.current?.reset(0);
+        setIsPlaying(true);
+      })
+      .finally(() => {
+        if (defaultDemoPromiseRef.current === demoPromise) {
+          defaultDemoPromiseRef.current = null;
+        }
+      });
+    defaultDemoPromiseRef.current = demoPromise;
   }, [rebuildPyramidFromSource]);
 
   const handleSelectCustomTable = useCallback((file: File) => {
@@ -690,6 +705,14 @@ export default function App() {
     previewDimsRef.current = previewDims;
 
     try {
+      // Ensure the default photographic portrait has replaced the temporary sync placeholder before export
+      if (!hasCustomImageRef.current && defaultDemoPromiseRef.current) {
+        await defaultDemoPromiseRef.current;
+      }
+      if (abortController.signal.aborted) {
+        throw new DOMException('Export cancelled', 'AbortError');
+      }
+
       const result = await exportSliceVideo({
         sceneRenderer,
         croppedCanvas: croppedCanvasRef.current,
