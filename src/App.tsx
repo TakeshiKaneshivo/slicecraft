@@ -46,17 +46,17 @@ function measurePreviewDimensions(
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 32 || rect.height < 32) return fallback;
 
-  // Match physical screen pixels 1:1 (capped at 2x DPR & 1440px max side) to eliminate CSS resampling moire
+  // Match physical screen pixels 1:1 (capped at 2x DPR & 1920px max side) to eliminate CSS resampling moire
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   let targetW = Math.round(rect.width * dpr);
   let targetH = Math.round(rect.height * dpr);
 
   if (aspectRatio === '9:16') {
-    const clampedH = Math.max(640, Math.min(1440, targetH));
-    targetH = clampedH & ~1;
-    targetW = Math.round((targetH * 9) / 16) & ~1;
+    const clampedH = Math.max(640, Math.min(1920, targetH));
+    targetH = clampedH;
+    targetW = Math.round((targetH * 9) / 16);
   } else {
-    const side = Math.max(480, Math.min(1440, Math.max(targetW, targetH))) & ~1;
+    const side = Math.max(480, Math.min(1920, Math.max(targetW, targetH)));
     targetW = side;
     targetH = side;
   }

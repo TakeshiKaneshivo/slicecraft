@@ -1017,8 +1017,13 @@ export class SliceSceneRenderer {
 
     let effectiveSamples: number;
     if (handsInvisible && Math.abs(sA.boardRotY - sB.boardRotY) < 1e-4) {
-      // Static outro showcase: 2x SSAA only on ultra-dense 256x256 micro-bevels, 1x otherwise
-      effectiveSamples = maxDim >= 256 ? Math.min(requestedSamples, 2) : 1;
+      // Static outro showcase: 4x RGSS on ultra-dense 256x256 hero finish, 2x on 128, 1x otherwise
+      effectiveSamples =
+        maxDim >= 256
+          ? Math.min(requestedSamples, 4)
+          : maxDim >= 128
+            ? Math.min(requestedSamples, 2)
+            : 1;
     } else {
       // Calibrated Nyquist thresholds for true screen-projected shutter displacement:
       // 2x RGSS saturates hardware VideoToolbox (~75 fps) and stays silky up to ~9.5px travel;
