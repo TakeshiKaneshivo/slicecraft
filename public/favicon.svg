@@ -1,19 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 2 55 55" fill="none">
   <defs>
-    <linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#0F172A"/>
-      <stop offset="1" stop-color="#1E293B"/>
+    <linearGradient id="b1" x1="10" y1="22" x2="22" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#1E3A8A"/>
     </linearGradient>
-    <linearGradient id="accent" x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+    <linearGradient id="b2" x1="20" y1="24" x2="34" y2="50" gradientUnits="userSpaceOnUse">
       <stop stop-color="#38BDF8"/>
-      <stop offset="1" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="b3" x1="30" y1="26" x2="46" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FB7185"/>
+      <stop offset="1" stop-color="#E11D48"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
-  <rect x="13" y="13" width="16" height="16" rx="4" fill="#38BDF8"/>
-  <rect x="35" y="13" width="16" height="16" rx="4" fill="#818CF8" opacity="0.9"/>
-  <rect x="13" y="35" width="16" height="16" rx="4" fill="#A78BFA" opacity="0.85"/>
-  <rect x="35" y="35" width="16" height="16" rx="4" fill="#F472B6" opacity="0.9"/>
-  <path d="M10 54L54 10" stroke="#F8FAFC" stroke-width="3.5" stroke-linecap="round"/>
-  <path d="M10 54L54 10" stroke="url(#accent)" stroke-width="1.5" stroke-linecap="round" opacity="0.7"/>
+  <!-- Back sapphire slice -->
+  <polygon points="9,24 21,18 29,22 17,28" fill="#60A5FA"/>
+  <polygon points="9,24 17,28 17,48 9,44" fill="url(#b1)"/>
+  <polygon points="17,28 29,22 29,42 17,48" fill="#1E3A8A"/>
+  <!-- Middle sky crystal slice -->
+  <g transform="translate(11,3)">
+    <polygon points="9,22 21,16 29,20 17,26" fill="#BAE6FD"/>
+    <polygon points="9,22 17,26 17,46 9,42" fill="url(#b2)"/>
+    <polygon points="17,26 29,20 29,40 17,46" fill="#0369A1"/>
+  </g>
+  <!-- Front glossy berry slice -->
+  <g transform="translate(22,6)">
+    <polygon points="9,20 21,14 29,18 17,24" fill="#FDA4AF"/>
+    <polygon points="9,20 17,24 17,44 9,40" fill="url(#b3)"/>
+    <polygon points="17,24 29,18 29,38 17,44" fill="#BE123C"/>
+  </g>
+  <!-- Crisp floating pixel cubes -->
+  <rect x="44" y="10" width="7.5" height="7.5" rx="2" fill="#FBBF24"/>
+  <rect x="33" y="9" width="6.5" height="6.5" rx="1.6" fill="#38BDF8"/>
+  <rect x="52" y="20" width="6" height="6" rx="1.5" fill="#34D399"/>
 </svg>

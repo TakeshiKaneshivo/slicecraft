@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Scissors, Upload } from 'lucide-react';
 import { ExportPanel } from './components/ExportPanel';
+import { GitHubLink } from './components/GitHubLink';
 import { ImageCropModal } from './components/ImageCropModal';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { PlaybackBar } from './components/PlaybackBar';
@@ -823,6 +824,11 @@ export default function App() {
         />
       </div>
 
+      {/* Desktop Floating Top-Right GitHub Capsule */}
+      <div className="hidden lg:block fixed top-3.5 right-4 z-30">
+        <GitHubLink variant="pill" />
+      </div>
+
       {/* Mobile Compact Floating Liquid Glass Header (hidden on desktop where brand sits in left dock) */}
       <header className="relative z-30 lg:hidden px-4 pt-3.5 pb-0.5">
         <div className="liquid-glass mx-auto max-w-xl rounded-full px-3.5 py-2 flex items-center justify-between gap-2">
@@ -842,6 +848,7 @@ export default function App() {
 
           <div className="relative z-20 flex items-center gap-1.5 shrink-0">
             <LanguageSwitcher />
+            <GitHubLink variant="icon" />
             <span
               title={
                 webCodecsReady ? t.header.webCodecsReadyTitle : t.header.compatModeTitle

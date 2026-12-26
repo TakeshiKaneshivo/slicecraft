@@ -47,6 +47,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       webCodecsReadyTitle: 'WebCodecs H.264 硬件导出就绪',
       compatModeTitle: 'MediaRecorder 兼容模式',
       compatBadge: '兼容',
+      githubAriaLabel: '在 GitHub 上查看 SliceCraft 源码',
+      githubTitle: '在 GitHub 上查看源码',
     },
     tabs: {
       creative: '创作与画面',
@@ -394,6 +396,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       webCodecsReadyTitle: 'WebCodecs H.264 hardware export ready',
       compatModeTitle: 'MediaRecorder compatibility mode',
       compatBadge: 'Compat',
+      githubAriaLabel: 'View SliceCraft source on GitHub',
+      githubTitle: 'View source on GitHub',
     },
     tabs: {
       creative: 'Create & Scene',
@@ -741,6 +745,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       webCodecsReadyTitle: 'WebCodecs H.264 ハードウェア書き出し対応',
       compatModeTitle: 'MediaRecorder 互換モード',
       compatBadge: '互換',
+      githubAriaLabel: 'GitHub で SliceCraft のソースコードを見る',
+      githubTitle: 'GitHub でソースコードを見る',
     },
     tabs: {
       creative: '作成・シーン',

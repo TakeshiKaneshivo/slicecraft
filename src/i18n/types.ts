@@ -69,6 +69,8 @@ export interface Messages {
     webCodecsReadyTitle: string;
     compatModeTitle: string;
     compatBadge: string;
+    githubAriaLabel: string;
+    githubTitle: string;
   };
   tabs: {
     creative: string;
