@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CropRect } from '../engine/types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface ImageCropModalProps {
   image: HTMLImageElement;
@@ -25,6 +26,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onCancel,
   onConfirm,
 }) => {
+  const { t } = useI18n();
   const imgW = image.naturalWidth;
   const imgH = image.naturalHeight;
   const minSide = Math.min(imgW, imgH);
@@ -138,16 +140,18 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         onPointerMove={handleGlassPointerMove}
         className="liquid-glass w-full max-w-[404px] rounded-[28px] overflow-hidden text-slate-900"
       >
-        <div className="relative z-10 flex items-center justify-between border-b border-slate-300/50 px-5 py-3.5">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">1:1 底图裁切</h2>
-            <p className="text-xs text-slate-500">拖拽移动画面，滚轮或滑块调整缩放范围</p>
+        <div className="relative z-10 flex items-center justify-between gap-2 border-b border-slate-300/50 px-5 py-3.5">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 whitespace-nowrap truncate">
+              {t.cropModal.title}
+            </h2>
+            <p className="text-xs text-slate-500 truncate">{t.cropModal.subtitle}</p>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            className="liquid-key rounded-full p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
-            aria-label="关闭"
+            className="liquid-key shrink-0 rounded-full p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+            aria-label={t.cropModal.closeAriaLabel}
           >
             <X className="h-4 w-4" />
           </button>
@@ -165,7 +169,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           >
             <img
               src={image.src}
-              alt="Crop preview"
+              alt={t.cropModal.previewAlt}
               draggable={false}
               className="pointer-events-none max-w-none absolute left-1/2 top-1/2"
               style={{
@@ -201,34 +205,34 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           </div>
         </div>
 
-        <div className="relative z-10 liquid-footer flex items-center justify-between px-5 py-3.5">
+        <div className="relative z-10 liquid-footer flex items-center justify-between gap-2 px-5 py-3.5">
           <button
             type="button"
             onClick={() => {
               setZoom(1);
               setOffset({ x: 0, y: 0 });
             }}
-            className="liquid-key inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+            className="liquid-key inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap cursor-pointer"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            居中重置
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            {t.cropModal.resetCenter}
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onCancel}
-              className="liquid-key rounded-xl px-3.5 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+              className="liquid-key rounded-xl px-3.5 py-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap cursor-pointer"
             >
-              取消
+              {t.cropModal.cancel}
             </button>
             <button
               type="button"
               onClick={handleConfirm}
-              className="liquid-cta inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold active:scale-95 transition cursor-pointer"
+              className="liquid-cta inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold whitespace-nowrap active:scale-95 transition cursor-pointer"
             >
-              <Check className="h-3.5 w-3.5" />
-              确认应用
+              <Check className="h-3.5 w-3.5 shrink-0" />
+              {t.cropModal.confirm}
             </button>
           </div>
         </div>

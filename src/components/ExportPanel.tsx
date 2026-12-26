@@ -7,6 +7,8 @@ import type {
   ExportProgress,
   SoundStyle,
 } from '../engine/types';
+import { useI18n } from '../i18n/I18nContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { FormatExportTab } from './panel/FormatExportTab';
 import { KnifeAudioCard } from './panel/KnifeAudioCard';
 import { SourceImageCard } from './panel/SourceImageCard';
@@ -73,12 +75,31 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
   onStartExport,
   onCancelExport,
 }) => {
+  const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const tableFileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<DockTab>('creative');
 
   const dims = getExportDimensions(animConfig.aspectRatio, exportConfig.resolution);
   const totalFrames = Math.round(durationSec * exportConfig.fps);
+
+  const formattedEncoderName = (() => {
+    if (!exportProgress) return '';
+    if (exportProgress.encoderCodec) {
+      const accel = exportProgress.isHardware
+        ? t.exportFooter.encoderHardwareH264
+        : t.exportFooter.encoderSoftwareH264;
+      const mode = exportProgress.usedWorker
+        ? t.exportFooter.encoderWorkerMode
+        : t.exportFooter.encoderMainThreadMode;
+      const audio = exportProgress.encoderHasAudio ? '+AAC' : '';
+      return `${accel} (${exportProgress.encoderCodec}${audio} · ${mode})`;
+    }
+    if (exportProgress.mediaRecorderMime) {
+      return `MediaRecorder (${exportProgress.mediaRecorderMime})`;
+    }
+    return exportProgress.encoderName ?? '';
+  })();
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -126,29 +147,36 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
         />
 
         {/* Desktop Integrated Brand Header */}
-        <div className="relative z-10 hidden lg:flex items-center justify-between gap-2 px-3.5 pt-3 pb-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="relative z-30 hidden lg:flex items-center justify-between gap-1.5 px-3 pt-3 pb-2">
+          <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-md shadow-blue-600/30">
               <Scissors className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-bold tracking-tight text-slate-900 truncate">
-                Slice Pixel Studio
+              <h1 className="text-sm font-bold tracking-tight text-slate-900 truncate whitespace-nowrap leading-tight">
+                {t.brand.name}
               </h1>
-              <p className="text-xs text-slate-500 truncate">3D 像素切割视频工作台</p>
+              <p className="text-xs text-slate-500 truncate whitespace-nowrap leading-tight mt-0.5">
+                {t.brand.subtitle}
+              </p>
             </div>
           </div>
 
-          <span
-            title={webCodecsReady ? 'WebCodecs H.264 硬件导出就绪' : 'MediaRecorder 兼容模式'}
-            className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-xs font-semibold ${
-              webCodecsReady
-                ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
-                : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
-            }`}
-          >
-            {webCodecsReady ? 'H.264' : '兼容'}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <LanguageSwitcher />
+            <span
+              title={
+                webCodecsReady ? t.header.webCodecsReadyTitle : t.header.compatModeTitle
+              }
+              className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-xs font-semibold whitespace-nowrap ${
+                webCodecsReady
+                  ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
+                  : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
+              }`}
+            >
+              {webCodecsReady ? 'H.264' : t.header.compatBadge}
+            </span>
+          </div>
         </div>
 
         {/* Scheme A 2-Tab Segmented Switcher */}
@@ -157,24 +185,24 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('creative')}
-              className={`rounded-xl py-1.5 text-xs transition cursor-pointer ${
+              className={`rounded-xl py-1.5 px-2 text-xs whitespace-nowrap truncate transition cursor-pointer ${
                 activeTab === 'creative'
                   ? 'liquid-pill-active font-bold text-blue-700'
                   : 'border border-transparent font-medium text-slate-600 hover:bg-white/55 hover:text-slate-900'
               }`}
             >
-              创作与画面
+              {t.tabs.creative}
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('export')}
-              className={`rounded-xl py-1.5 text-xs transition cursor-pointer ${
+              className={`rounded-xl py-1.5 px-2 text-xs whitespace-nowrap truncate transition cursor-pointer ${
                 activeTab === 'export'
                   ? 'liquid-pill-active font-bold text-blue-700'
                   : 'border border-transparent font-medium text-slate-600 hover:bg-white/55 hover:text-slate-900'
               }`}
             >
-              画幅与导出
+              {t.tabs.export}
             </button>
           </div>
         </div>
@@ -241,12 +269,12 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 onClick={() => setActiveTab(activeTab === 'creative' ? 'export' : 'creative')}
                 className="liquid-key w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs cursor-pointer"
               >
-                <span className="font-mono font-medium text-slate-700 truncate">
+                <span className="font-mono font-medium text-slate-700 truncate whitespace-nowrap">
                   {dims.width}×{dims.height} · {Math.round(durationSec)}s · {exportConfig.fps}fps ·{' '}
                   {exportConfig.motionBlur}×
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-0.5 font-bold text-blue-700">
-                  <span>{activeTab === 'creative' ? '调规格' : '回画面'}</span>
+                <span className="inline-flex shrink-0 items-center gap-0.5 font-bold text-blue-700 whitespace-nowrap">
+                  <span>{activeTab === 'creative' ? t.exportFooter.toSpecs : t.exportFooter.toScene}</span>
                   <ChevronRight className="h-3.5 w-3.5" />
                 </span>
               </button>
@@ -254,33 +282,35 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               <button
                 type="button"
                 onClick={onStartExport}
-                className="liquid-cta inline-flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-bold active:scale-[0.985] transition cursor-pointer"
+                className="liquid-cta inline-flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-bold whitespace-nowrap active:scale-[0.985] transition cursor-pointer"
               >
-                <Download className="h-4 w-4" />
-                <span>生成并导出 MP4（{totalFrames} 帧）</span>
+                <Download className="h-4 w-4 shrink-0" />
+                <span className="truncate">{t.exportFooter.exportButton(totalFrames)}</span>
               </button>
             </>
           ) : (
             <div className="liquid-subcard flex flex-col gap-2 rounded-2xl p-3">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-bold text-blue-700">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span className="inline-flex items-center gap-1.5 font-bold text-blue-700 whitespace-nowrap truncate">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   {exportProgress?.phase === 'rendering'
-                    ? `渲染中 ${progressPct}%`
+                    ? t.exportFooter.renderingPct(progressPct)
                     : exportProgress?.phase === 'muxing'
-                      ? '正在封装 MP4...'
-                      : '准备渲染...'}
+                      ? t.exportFooter.muxing
+                      : t.exportFooter.preparing}
                 </span>
                 {exportProgress?.isHardware !== undefined && (
                   <span
-                    className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap ${
                       exportProgress.isHardware
                         ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
                         : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
                     }`}
                   >
-                    {exportProgress.isHardware ? '硬件加速' : '软件编码'}
-                    {exportProgress.usedWorker ? ' · 离屏' : ''}
+                    {exportProgress.isHardware
+                      ? t.exportFooter.hwAccel
+                      : t.exportFooter.swEncode}
+                    {exportProgress.usedWorker ? t.exportFooter.offscreenTag : ''}
                   </span>
                 )}
               </div>
@@ -293,15 +323,18 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-600">
-                <span>
+                <span className="whitespace-nowrap">
                   {exportProgress
-                    ? `${exportProgress.currentFrame}/${exportProgress.totalFrames} 帧`
-                    : '初始化...'}
+                    ? t.exportFooter.framesCounter(
+                        exportProgress.currentFrame,
+                        exportProgress.totalFrames,
+                      )
+                    : t.exportFooter.initializing}
                 </span>
-                <span>
+                <span className="whitespace-nowrap">
                   {exportProgress?.fpsRate ? `${exportProgress.fpsRate} fps` : '-- fps'}
                   {exportProgress && exportProgress.phase === 'rendering'
-                    ? ` · 剩余 ${formatEta(exportProgress.etaMs)}`
+                    ? t.exportFooter.etaRemaining(formatEta(exportProgress.etaMs))
                     : ''}
                 </span>
               </div>
@@ -309,10 +342,10 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               <button
                 type="button"
                 onClick={onCancelExport}
-                className="liquid-key mt-0.5 inline-flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-semibold text-rose-600 cursor-pointer"
+                className="liquid-key mt-0.5 inline-flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-semibold text-rose-600 whitespace-nowrap cursor-pointer"
               >
                 <XCircle className="h-3.5 w-3.5" />
-                取消导出
+                {t.exportFooter.cancelExport}
               </button>
             </div>
           )}
@@ -320,31 +353,33 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
           {exportProgress?.phase === 'done' && !isExporting && (
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-50/90 px-3 py-2 text-xs text-emerald-800 space-y-0.5">
               <div className="flex items-center justify-between gap-2 font-semibold">
-                <span>
-                  导出完成（耗时 {(exportProgress.elapsedMs / 1000).toFixed(1)}s
-                  {exportProgress.fpsRate ? ` · ${exportProgress.fpsRate} fps` : ''}）
+                <span className="truncate whitespace-nowrap">
+                  {t.exportFooter.doneSummary(
+                    (exportProgress.elapsedMs / 1000).toFixed(1),
+                    exportProgress.fpsRate,
+                  )}
                 </span>
                 {exportProgress.isHardware !== undefined && (
                   <span
-                    className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] ${
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap ${
                       exportProgress.isHardware
                         ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-800'
                         : 'border-amber-500/30 bg-amber-500/15 text-amber-800'
                     }`}
                   >
-                    {exportProgress.isHardware ? '硬件' : '软件'}
+                    {exportProgress.isHardware ? t.exportFooter.hwShort : t.exportFooter.swShort}
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-emerald-700/90 truncate">
-                {exportProgress.encoderName}，已自动触发下载。
+              <div className="text-[11px] text-emerald-700/90 truncate whitespace-nowrap">
+                {t.exportFooter.doneAutoDownload(formattedEncoderName)}
               </div>
             </div>
           )}
 
           {exportProgress?.phase === 'error' && !isExporting && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-50/90 px-3 py-2 text-xs text-rose-700">
-              导出失败：{exportProgress.errorMessage}
+              {t.exportFooter.exportFailed(exportProgress.errorMessage)}
             </div>
           )}
         </div>

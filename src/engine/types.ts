@@ -222,5 +222,8 @@ export interface ExportProgress {
   /** Whether export is running inside an isolated OffscreenCanvas Web Worker */
   usedWorker?: boolean;
   encoderName?: string;
+  encoderCodec?: string;
+  encoderHasAudio?: boolean;
+  mediaRecorderMime?: string;
   errorMessage?: string;
 }

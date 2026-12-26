@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronUp, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type { TimelineSchedule } from '../engine/types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface PlaybackBarProps {
   schedule: TimelineSchedule;
@@ -42,6 +43,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onToggleMute,
   onSeek,
 }) => {
+  const { t } = useI18n();
   const [jumpOpen, setJumpOpen] = useState(false);
   const jumpMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -78,7 +80,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           disabled={disabled}
           onClick={onTogglePlay}
           className="liquid-cta flex h-7 w-7 shrink-0 items-center justify-center rounded-full disabled:opacity-40 active:scale-95 transition cursor-pointer"
-          title={isPlaying ? '暂停' : '播放'}
+          title={isPlaying ? t.playback.pause : t.playback.play}
         >
           {isPlaying ? (
             <Pause className="h-3.5 w-3.5 fill-current" />
@@ -92,7 +94,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           disabled={disabled}
           onClick={onRestart}
           className="liquid-key flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-700 hover:text-slate-950 disabled:opacity-40 cursor-pointer"
-          title="从头播放"
+          title={t.playback.restart}
         >
           <RotateCcw className="h-3.5 w-3.5" />
         </button>
@@ -106,8 +108,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
               ? 'liquid-key text-slate-400 hover:text-slate-700'
               : 'liquid-key-active text-blue-700'
           }`}
-          title={isMuted ? '开启声音播放' : '静音'}
-          aria-label={isMuted ? '开启声音播放' : '静音'}
+          title={isMuted ? t.playback.unmute : t.playback.mute}
+          aria-label={isMuted ? t.playback.unmute : t.playback.mute}
           aria-pressed={!isMuted}
         >
           {isMuted ? (
@@ -150,7 +152,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
             value={Math.min(currentTime, schedule.duration)}
             disabled={disabled}
             onChange={(e) => onSeek(parseFloat(e.target.value))}
-            aria-label="播放进度"
+            aria-label={t.playback.progressAriaLabel}
             className="studio-slider studio-slider-compact relative z-10 w-full"
           />
         </div>
@@ -163,7 +165,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
             onClick={() => setJumpOpen((v) => !v)}
             aria-expanded={jumpOpen}
             aria-haspopup="menu"
-            title="点击快速跳转切割阶段"
+            title={t.playback.stageJumpTitle}
             className="liquid-key inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-mono text-xs font-bold text-blue-700 hover:text-blue-800 disabled:opacity-40 cursor-pointer"
           >
             <span>{stageLabel}</span>
@@ -180,8 +182,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
                 role="menu"
                 className="liquid-glass flex items-center gap-1 rounded-full px-2.5 py-1.5 whitespace-nowrap shadow-lg"
               >
-                <span className="relative z-10 text-xs font-medium text-slate-500 pr-0.5">
-                  跳转
+                <span className="relative z-10 text-xs font-medium text-slate-500 pr-0.5 whitespace-nowrap">
+                  {t.playback.jumpPrefix}
                 </span>
                 {schedule.milestones.map((m) => {
                   const active = Math.abs(currentTime - m.time) < 0.35;

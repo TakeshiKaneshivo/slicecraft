@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Scissors, Upload } from 'lucide-react';
 import { ExportPanel } from './components/ExportPanel';
 import { ImageCropModal } from './components/ImageCropModal';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { PlaybackBar } from './components/PlaybackBar';
+import { useI18n } from './i18n/I18nContext';
 import {
   exportSliceVideo,
   isWebCodecsSupported,
@@ -26,6 +28,7 @@ import {
   type ExportProgress,
   type ImagePyramid,
   type SoundStyle,
+  type TimelineState,
 } from './engine/types';
 
 function getDefaultPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
@@ -65,6 +68,8 @@ function measurePreviewDimensions(
 }
 
 export default function App() {
+  const { t } = useI18n();
+
   const [animConfig, setAnimConfig] = useState<AnimationConfig>({
     maxGrid: 128,
     durationSec: DEFAULT_VIDEO_DURATION,
@@ -98,8 +103,36 @@ export default function App() {
   // Playback state (preview audio defaults to muted; 1-click speaker icon toggles playback)
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
-  const [stageLabel, setStageLabel] = useState('1×1 → 2×1');
+  const [stageState, setStageState] = useState<{
+    isFinished: boolean;
+    colsBefore: number;
+    rowsBefore: number;
+    colsAfter: number;
+    rowsAfter: number;
+  }>({ isFinished: false, colsBefore: 1, rowsBefore: 1, colsAfter: 2, rowsAfter: 1 });
   const [isPreviewMuted, setIsPreviewMuted] = useState(true);
+
+  const syncStageFromState = useCallback((st: TimelineState) => {
+    setStageState((prev) =>
+      prev.isFinished === st.isFinished &&
+      prev.colsBefore === st.colsBefore &&
+      prev.rowsBefore === st.rowsBefore &&
+      prev.colsAfter === st.colsAfter &&
+      prev.rowsAfter === st.rowsAfter
+        ? prev
+        : {
+            isFinished: st.isFinished,
+            colsBefore: st.colsBefore,
+            rowsBefore: st.rowsBefore,
+            colsAfter: st.colsAfter,
+            rowsAfter: st.rowsAfter,
+          },
+    );
+  }, []);
+
+  const stageLabel = stageState.isFinished
+    ? t.playback.stageDone(stageState.colsAfter, stageState.rowsAfter)
+    : `${stageState.colsBefore}×${stageState.rowsBefore} → ${stageState.colsAfter}×${stageState.rowsAfter}`;
 
   // Export state
   const [isExporting, setIsExporting] = useState(false);
@@ -168,12 +201,12 @@ export default function App() {
       if (rendererRef.current) {
         rendererRef.current.setPyramid(nextPyramid);
         const st = rendererRef.current.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
-        setStageLabel(st.stageLabel);
+        syncStageFromState(st);
       }
 
       oldPyramid?.dispose();
     },
-    [],
+    [syncStageFromState],
   );
 
   // Initialize Three.js renderer + demo image once on mount
@@ -225,7 +258,7 @@ export default function App() {
     audioRef.current = audio;
 
     const st = sceneRenderer.renderFrame(scheduleRef.current, 0, 1, 60);
-    setStageLabel(st.stageLabel);
+    syncStageFromState(st);
 
     let rafId = 0;
     let lastPerf = performance.now();
@@ -252,7 +285,7 @@ export default function App() {
         if (uiSyncAccum >= 0.04) {
           uiSyncAccum = 0;
           setCurrentTime(timeRef.current);
-          setStageLabel(state.stageLabel);
+          syncStageFromState(state);
         }
       }
     };
@@ -288,7 +321,7 @@ export default function App() {
       previewDimsRef.current = dims;
       r.resize(dims.width, dims.height, ratio);
       const st = r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
-      setStageLabel(st.stageLabel);
+      syncStageFromState(st);
     };
 
     const ro = new ResizeObserver(syncPreviewResolution);
@@ -299,7 +332,7 @@ export default function App() {
       ro.disconnect();
       window.removeEventListener('resize', syncPreviewResolution);
     };
-  }, []);
+  }, [syncStageFromState]);
 
   // Update renderer when aspectRatio changes
   useEffect(() => {
@@ -309,8 +342,8 @@ export default function App() {
     previewDimsRef.current = dims;
     r.resize(dims.width, dims.height, animConfig.aspectRatio);
     const st = r.renderFrame(schedule, timeRef.current, 1, 60);
-    setStageLabel(st.stageLabel);
-  }, [animConfig.aspectRatio, schedule]);
+    syncStageFromState(st);
+  }, [animConfig.aspectRatio, schedule, syncStageFromState]);
 
   // Update shader material style & AI macro PBR detail map
   useEffect(() => {
@@ -407,9 +440,9 @@ export default function App() {
     const r = rendererRef.current;
     if (r && !isExportingRef.current) {
       const st = r.renderFrame(schedule, timeRef.current, 1, 60);
-      setStageLabel(st.stageLabel);
+      syncStageFromState(st);
     }
-  }, [schedule]);
+  }, [schedule, syncStageFromState]);
 
   // File load handler -> opens 1:1 crop modal for non-square images
   const handleSelectFile = useCallback(
@@ -511,16 +544,16 @@ export default function App() {
       const r = rendererRef.current;
       if (r && !isExportingRef.current) {
         const st = r.renderFrame(schedule, t, 1, 60);
-        setStageLabel(st.stageLabel);
+        syncStageFromState(st);
       } else {
-        setStageLabel(
+        syncStageFromState(
           evaluateTimeline(schedule, t, {
             motionStyle: animConfig.motionStyle,
             materialStyle: animConfig.material,
             humanizeLevel: animConfig.humanizeLevel,
             turnMode: animConfig.turnMode,
             enableLeftHand: animConfig.enableLeftHand && animConfig.handStyle !== 'real-knife',
-          }).stageLabel,
+          }),
         );
       }
     },
@@ -532,6 +565,7 @@ export default function App() {
       animConfig.turnMode,
       animConfig.enableLeftHand,
       animConfig.handStyle,
+      syncStageFromState,
     ],
   );
 
@@ -606,10 +640,10 @@ export default function App() {
       isExportingRef.current = false;
       exportAbortRef.current = null;
       const st = sceneRenderer.renderFrame(schedule, timeRef.current, 1, 60);
-      setStageLabel(st.stageLabel);
+      syncStageFromState(st);
       if (wasPlaying) setIsPlaying(true);
     }
-  }, [animConfig.aspectRatio, animConfig.soundStyle, exportConfig, schedule]);
+  }, [animConfig.aspectRatio, animConfig.soundStyle, exportConfig, schedule, syncStageFromState]);
 
   const handleCancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -681,28 +715,37 @@ export default function App() {
       </div>
 
       {/* Mobile Compact Floating Liquid Glass Header (hidden on desktop where brand sits in left dock) */}
-      <header className="relative z-10 lg:hidden px-4 pt-3.5 pb-0.5">
-        <div className="liquid-glass mx-auto max-w-xl rounded-full px-4 py-2 flex items-center justify-between gap-2.5">
-          <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+      <header className="relative z-30 lg:hidden px-4 pt-3.5 pb-0.5">
+        <div className="liquid-glass mx-auto max-w-xl rounded-full px-3.5 py-2 flex items-center justify-between gap-2">
+          <div className="relative z-10 flex items-center gap-2 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-md shadow-blue-600/30">
               <Scissors className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-bold tracking-tight text-slate-900 truncate">
-                Slice Pixel Studio
+              <h1 className="text-sm font-bold tracking-tight text-slate-900 truncate whitespace-nowrap leading-tight">
+                {t.brand.name}
               </h1>
+              <p className="text-xs text-slate-500 truncate whitespace-nowrap leading-tight">
+                {t.brand.subtitle}
+              </p>
             </div>
           </div>
 
-          <span
-            className={`relative z-10 shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-xs font-semibold ${
-              webCodecsReady
-                ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
-                : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
-            }`}
-          >
-            {webCodecsReady ? 'H.264' : '兼容'}
-          </span>
+          <div className="relative z-20 flex items-center gap-1.5 shrink-0">
+            <LanguageSwitcher />
+            <span
+              title={
+                webCodecsReady ? t.header.webCodecsReadyTitle : t.header.compatModeTitle
+              }
+              className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-xs font-semibold whitespace-nowrap ${
+                webCodecsReady
+                  ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
+                  : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
+              }`}
+            >
+              {webCodecsReady ? 'H.264' : t.header.compatBadge}
+            </span>
+          </div>
         </div>
       </header>
 
@@ -776,7 +819,9 @@ export default function App() {
                   <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-lg shadow-blue-600/30">
                     <Upload className="h-6 w-6" />
                   </div>
-                  <p className="text-sm font-semibold text-slate-900">松开替换底图</p>
+                  <p className="text-sm font-semibold text-slate-900 whitespace-nowrap">
+                    {t.dragOverlay.dropToReplace}
+                  </p>
                 </div>
               )}
             </div>

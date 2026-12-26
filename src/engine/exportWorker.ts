@@ -66,6 +66,7 @@ export type WorkerToMainMessage =
       hasAudio: boolean;
       isHardware: boolean;
       encoderName: string;
+      encoderCodec: string;
     }
   | { type: 'cancelled' }
   | { type: 'error'; message: string; fatalInit: boolean };
@@ -250,6 +251,8 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
             isHardware,
             usedWorker: true,
             encoderName: encoderLabel,
+            encoderCodec: encoderConfig.codec,
+            encoderHasAudio: willMuxAudio,
           },
         });
 
@@ -270,6 +273,8 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         isHardware,
         usedWorker: true,
         encoderName: encoderLabel,
+        encoderCodec: encoderConfig.codec,
+        encoderHasAudio: willMuxAudio,
       },
     });
 
@@ -322,6 +327,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         hasAudio: hasAudioEncoded,
         isHardware,
         encoderName: finalLabel,
+        encoderCodec: encoderConfig.codec,
       },
       [buffer],
     );

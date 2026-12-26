@@ -10,6 +10,7 @@ import type {
   SoundStyle,
   TurnMode,
 } from '../../engine/types';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface KnifeAudioCardProps {
   handStyle: HandStyle;
@@ -28,11 +29,7 @@ interface KnifeAudioCardProps {
   onAuditionSound: (style: SoundStyle) => void;
 }
 
-const HUMANIZE_OPTIONS: ReadonlyArray<{ id: HumanizeLevel; label: string }> = [
-  { id: 'vivid', label: '生动' },
-  { id: 'subtle', label: '细腻' },
-  { id: 'off', label: '关闭' },
-];
+const HUMANIZE_IDS: readonly HumanizeLevel[] = ['vivid', 'subtle', 'off'];
 
 export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   handStyle,
@@ -50,6 +47,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   onChangeSound,
   onAuditionSound,
 }) => {
+  const { t } = useI18n();
   const [auditioning, setAuditioning] = useState(false);
   const [auditioningId, setAuditioningId] = useState<SoundStyle | null>(null);
   const [soundMenuOpen, setSoundMenuOpen] = useState(false);
@@ -84,8 +82,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
     };
   }, [soundMenuOpen]);
 
-  const activeSoundMeta =
-    SOUND_PRESETS.find((s) => s.id === soundStyle) ?? SOUND_PRESETS[0];
+  const activeSoundMeta = t.knifeAudio.sounds[soundStyle];
 
   const triggerAudition = (targetStyle: SoundStyle) => {
     if (targetStyle === 'mute') return;
@@ -107,35 +104,40 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   return (
     <section className="liquid-subcard rounded-2xl px-2.5 py-2 space-y-1.5">
       <div className="flex items-center gap-1.5">
-        <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80">
+        <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80 shrink-0">
           03
         </span>
-        <h2 className="text-xs font-bold text-slate-900">刀具演出与落刀音效</h2>
+        <h2 className="text-xs font-bold text-slate-900 whitespace-nowrap truncate">
+          {t.knifeAudio.title}
+        </h2>
       </div>
 
       {/* 3-Way Hand & Real Knife Selector */}
       <div className="space-y-1">
-        <span className="text-xs font-medium text-slate-600 block">出镜手型与刀具</span>
+        <span className="text-xs font-medium text-slate-600 block whitespace-nowrap">
+          {t.knifeAudio.handKnifeLabel}
+        </span>
         <div className="grid grid-cols-3 gap-1.5">
           {HAND_PRESETS.map((opt) => {
             const active = handStyle === opt.id;
+            const meta = t.knifeAudio.hands[opt.id];
             return (
               <button
                 key={opt.id}
                 type="button"
                 disabled={isExporting}
                 onClick={() => onChangeHand(opt.id)}
-                title={`${opt.label} · ${opt.vibe}`}
+                title={`${meta.label} · ${meta.vibe}`}
                 className={`${
                   active ? 'liquid-key-active' : 'liquid-key'
-                } rounded-xl px-1.5 py-1.5 text-center disabled:opacity-40 cursor-pointer`}
+                } rounded-xl px-1.5 py-1.5 text-center min-w-0 disabled:opacity-40 cursor-pointer`}
               >
                 <div
-                  className={`text-xs font-bold truncate ${
+                  className={`text-xs font-bold whitespace-nowrap truncate ${
                     active ? 'text-blue-800' : 'text-slate-900'
                   }`}
                 >
-                  {opt.shortLabel}
+                  {meta.shortLabel}
                 </div>
               </button>
             );
@@ -146,27 +148,32 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
       {/* 6 Knife Motion Style Chips (Balanced 2x3 grid) */}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-medium text-slate-600">切刀动作风格</span>
-          <span className="text-slate-500">手腕与落刃轨迹</span>
+          <span className="font-medium text-slate-600 shrink-0 whitespace-nowrap">
+            {t.knifeAudio.motionLabel}
+          </span>
+          <span className="text-slate-500 truncate whitespace-nowrap">
+            {t.knifeAudio.motionSublabel}
+          </span>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5">
           {MOTION_PRESETS.map((opt) => {
             const active = motionStyle === opt.id;
+            const meta = t.knifeAudio.motions[opt.id];
             return (
               <button
                 key={opt.id}
                 type="button"
                 disabled={isExporting}
                 onClick={() => onChangeMotion(opt.id)}
-                title={opt.desc}
+                title={meta.desc}
                 className={`${
                   active
                     ? 'liquid-chip-active font-bold'
                     : 'liquid-key font-semibold text-slate-700'
-                } rounded-xl px-2 py-1 text-center text-xs truncate disabled:opacity-40 cursor-pointer`}
+                } rounded-xl px-1.5 py-1 text-center text-xs whitespace-nowrap truncate min-w-0 disabled:opacity-40 cursor-pointer`}
               >
-                {opt.shortLabel}
+                {meta.shortLabel}
               </button>
             );
           })}
@@ -176,21 +183,23 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
       {/* Human Micro-Behavior, Board-Turn & Left Stabilizing Hand Controls */}
       <div className="space-y-1.5 pt-0.5 border-t border-slate-200/70">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-slate-600 shrink-0">真人微动作</span>
-          <div className="grid grid-cols-3 gap-1 w-[156px]">
-            {HUMANIZE_OPTIONS.map((opt) => {
-              const active = humanizeLevel === opt.id;
+          <span className="text-xs font-medium text-slate-600 shrink-0 whitespace-nowrap">
+            {t.knifeAudio.humanizeLabel}
+          </span>
+          <div className="grid grid-cols-3 gap-1 w-[156px] shrink-0">
+            {HUMANIZE_IDS.map((id) => {
+              const active = humanizeLevel === id;
               return (
                 <button
-                  key={opt.id}
+                  key={id}
                   type="button"
                   disabled={isExporting}
-                  onClick={() => onChangeHumanize(opt.id)}
+                  onClick={() => onChangeHumanize(id)}
                   className={`${
                     active ? 'liquid-chip-active font-bold' : 'liquid-key font-medium text-slate-700'
-                  } rounded-lg py-0.5 text-xs text-center disabled:opacity-40 cursor-pointer`}
+                  } rounded-lg py-0.5 px-1 text-xs text-center whitespace-nowrap truncate disabled:opacity-40 cursor-pointer`}
                 >
-                  {opt.label}
+                  {t.knifeAudio.humanize[id]}
                 </button>
               );
             })}
@@ -202,18 +211,20 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
             type="button"
             disabled={isExporting}
             onClick={() => onChangeTurnMode(turnMode === 'board-turn' ? 'wrist-turn' : 'board-turn')}
-            title="切换竖转横时的换向方式：顺手旋转方块 90° 或传统右手转腕 90°"
+            title={t.knifeAudio.turnModeTitle}
             className={`${
               turnMode === 'board-turn' ? 'liquid-key-active' : 'liquid-key'
-            } rounded-xl px-2 py-1 text-left disabled:opacity-40 cursor-pointer`}
+            } rounded-xl px-2 py-1 text-left min-w-0 disabled:opacity-40 cursor-pointer`}
           >
-            <div className="text-xs text-slate-500 leading-tight">换向方式</div>
+            <div className="text-xs text-slate-500 leading-tight whitespace-nowrap truncate">
+              {t.knifeAudio.turnModeLabel}
+            </div>
             <div
-              className={`text-xs font-bold truncate ${
+              className={`text-xs font-bold whitespace-nowrap truncate ${
                 turnMode === 'board-turn' ? 'text-blue-800' : 'text-slate-800'
               }`}
             >
-              {turnMode === 'board-turn' ? '顺手转板 90°' : '传统转腕切'}
+              {turnMode === 'board-turn' ? t.knifeAudio.turnBoard90 : t.knifeAudio.turnWrist}
             </div>
           </button>
 
@@ -221,22 +232,24 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
             type="button"
             disabled={isExporting || handStyle === 'real-knife'}
             onClick={() => onChangeLeftHand(!enableLeftHand)}
-            title="大块切割与转板时左手猫爪协同扶稳并自动退指避让"
+            title={t.knifeAudio.leftHandTitle}
             className={`${
               enableLeftHand && handStyle !== 'real-knife' ? 'liquid-key-active' : 'liquid-key'
-            } rounded-xl px-2 py-1 text-left disabled:opacity-40 cursor-pointer`}
+            } rounded-xl px-2 py-1 text-left min-w-0 disabled:opacity-40 cursor-pointer`}
           >
-            <div className="text-xs text-slate-500 leading-tight">左手猫爪扶稳</div>
+            <div className="text-xs text-slate-500 leading-tight whitespace-nowrap truncate">
+              {t.knifeAudio.leftHandLabel}
+            </div>
             <div
-              className={`text-xs font-bold truncate ${
+              className={`text-xs font-bold whitespace-nowrap truncate ${
                 enableLeftHand && handStyle !== 'real-knife' ? 'text-blue-800' : 'text-slate-700'
               }`}
             >
               {handStyle === 'real-knife'
-                ? '纯刀模式关闭'
+                ? t.knifeAudio.leftHandDisabledKnifeOnly
                 : enableLeftHand
-                  ? '已开启协同'
-                  : '单手模式'}
+                  ? t.knifeAudio.leftHandEnabled
+                  : t.knifeAudio.leftHandSingle}
             </div>
           </button>
         </div>
@@ -244,8 +257,8 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
 
       {/* Custom L2/E3 Crystal Glass Sound Picker + Dedicated Audition Button */}
       <div className="space-y-1">
-        <span className="text-xs font-medium text-slate-600 block">
-          落刀音效
+        <span className="text-xs font-medium text-slate-600 block whitespace-nowrap">
+          {t.knifeAudio.soundLabel}
         </span>
 
         <div ref={soundMenuRef} className="relative flex items-center gap-1.5">
@@ -261,7 +274,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                 soundMenuOpen ? 'liquid-key-active' : 'liquid-key'
               } w-full flex items-center justify-between gap-2 rounded-xl py-1.5 px-2.5 text-left text-xs disabled:opacity-40 cursor-pointer`}
             >
-              <span className="truncate font-semibold text-slate-900">
+              <span className="truncate whitespace-nowrap font-semibold text-slate-900">
                 {activeSoundMeta.label}
                 <span className="font-normal text-slate-500"> · {activeSoundMeta.tag}</span>
               </span>
@@ -276,13 +289,14 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
           {soundMenuOpen && (
             <div
               role="listbox"
-              aria-label="落刀音效列表"
+              aria-label={t.knifeAudio.soundListAriaLabel}
               className="liquid-glass absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-2xl p-1.5 shadow-xl max-h-[340px] overflow-y-auto liquid-scroll"
             >
               <div className="relative z-10 flex flex-col gap-1">
                 {SOUND_PRESETS.map((opt) => {
                   const active = opt.id === soundStyle;
                   const isRowAuditioning = auditioningId === opt.id;
+                  const meta = t.knifeAudio.sounds[opt.id];
                   return (
                     <div
                       key={opt.id}
@@ -301,14 +315,14 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                       <div className="flex items-center justify-between gap-1.5">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className={`text-xs font-bold truncate ${
+                            className={`text-xs font-bold whitespace-nowrap truncate ${
                               active ? 'text-blue-800' : 'text-slate-900'
                             }`}
                           >
-                            {opt.label}
+                            {meta.label}
                           </span>
-                          <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/70">
-                            {opt.tag}
+                          <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/70 whitespace-nowrap">
+                            {meta.tag}
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -319,7 +333,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                                 e.stopPropagation();
                                 triggerAudition(opt.id);
                               }}
-                              title={`试听 ${opt.label}`}
+                              title={t.knifeAudio.auditionItemTitle(meta.label)}
                               className={`inline-flex items-center justify-center h-5 w-5 rounded-md border transition cursor-pointer ${
                                 isRowAuditioning
                                   ? 'bg-blue-600 text-white border-blue-600'
@@ -333,10 +347,10 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                         </div>
                       </div>
                       <p
-                        title={opt.desc}
-                        className="text-xs text-slate-500 leading-snug mt-0.5 truncate"
+                        title={meta.desc}
+                        className="text-xs text-slate-500 leading-snug mt-0.5 truncate whitespace-nowrap"
                       >
-                        {opt.desc}
+                        {meta.desc}
                       </p>
                     </div>
                   );
@@ -351,12 +365,12 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
             onClick={handleAudition}
             className={`${
               auditioning ? 'liquid-key-active text-blue-800' : 'liquid-key text-blue-700'
-            } inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold disabled:opacity-40 cursor-pointer`}
+            } inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold whitespace-nowrap disabled:opacity-40 cursor-pointer`}
             style={!auditioning ? { borderColor: 'rgba(59, 130, 246, 0.52)' } : undefined}
-            title="试听当前选中音效"
+            title={t.knifeAudio.auditionCurrentTitle}
           >
-            <Volume2 className={`h-3.5 w-3.5 ${auditioning ? 'animate-pulse' : ''}`} />
-            <span>{auditioning ? '播放中' : '试听'}</span>
+            <Volume2 className={`h-3.5 w-3.5 shrink-0 ${auditioning ? 'animate-pulse' : ''}`} />
+            <span>{auditioning ? t.knifeAudio.auditionPlaying : t.knifeAudio.auditionIdle}</span>
           </button>
         </div>
       </div>

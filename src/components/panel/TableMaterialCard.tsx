@@ -3,6 +3,7 @@ import { Trash2, Upload } from 'lucide-react';
 import { MATERIAL_PRESETS } from '../../engine/slabShader';
 import { TABLE_PRESETS } from '../../engine/tableAssets';
 import type { MaterialStyle, TableStyle } from '../../engine/types';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface TableMaterialCardProps {
   tableStyle: TableStyle;
@@ -25,24 +26,22 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
   onTriggerCustomTableUpload,
   onClearCustomTable,
 }) => {
-  const activeTableMeta =
-    tableStyle === 'custom'
-      ? { shortLabel: '自定义', vibe: '已应用自定义实景桌面' }
-      : (TABLE_PRESETS.find((t) => t.id === tableStyle) ?? TABLE_PRESETS[0]);
-
-  const activeMaterialMeta =
-    MATERIAL_PRESETS.find((m) => m.id === material) ?? MATERIAL_PRESETS[0];
+  const { t } = useI18n();
+  const activeTableMeta = t.tableMaterial.tables[tableStyle];
+  const activeMaterialMeta = t.tableMaterial.materials[material];
 
   return (
     <section className="liquid-subcard rounded-2xl px-2.5 py-2 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80">
             02
           </span>
-          <h2 className="text-xs font-bold text-slate-900">桌面与方块材质</h2>
+          <h2 className="text-xs font-bold text-slate-900 whitespace-nowrap">
+            {t.tableMaterial.title}
+          </h2>
         </div>
-        <span className="text-xs font-semibold text-blue-700 truncate">
+        <span className="text-xs font-semibold text-blue-700 truncate whitespace-nowrap">
           {activeTableMeta.shortLabel} · {activeMaterialMeta.shortLabel}
         </span>
       </div>
@@ -50,59 +49,64 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
       {/* Photorealistic Tabletop Swatches */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-medium text-slate-600">实景桌面</span>
+          <span className="font-medium text-slate-600 shrink-0 whitespace-nowrap">
+            {t.tableMaterial.tabletopLabel}
+          </span>
           {customTableThumbUrl ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={isExporting}
                 onClick={onTriggerCustomTableUpload}
-                className="text-xs font-medium text-blue-700 hover:underline disabled:opacity-40 cursor-pointer"
+                className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap disabled:opacity-40 cursor-pointer"
               >
-                换自传图
+                {t.tableMaterial.replaceCustomTable}
               </button>
               <button
                 type="button"
                 disabled={isExporting}
                 onClick={onClearCustomTable}
-                className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
-                title="移除自定义桌面图片"
+                className="inline-flex items-center gap-0.5 text-xs font-medium text-slate-500 hover:text-rose-600 whitespace-nowrap disabled:opacity-40 cursor-pointer"
+                title={t.tableMaterial.removeCustomTableTitle}
               >
-                <Trash2 className="h-3 w-3" />
-                <span>移除</span>
+                <Trash2 className="h-3 w-3 shrink-0" />
+                <span>{t.tableMaterial.removeCustomTable}</span>
               </button>
             </div>
           ) : (
-            <span className="text-slate-500 truncate">{activeTableMeta.vibe}</span>
+            <span className="text-slate-500 truncate whitespace-nowrap">
+              {activeTableMeta.vibe}
+            </span>
           )}
         </div>
 
         <div className="grid grid-cols-5 gap-1.5">
           {TABLE_PRESETS.map((preset) => {
             const active = tableStyle === preset.id;
+            const meta = t.tableMaterial.tables[preset.id];
             return (
               <button
                 key={preset.id}
                 type="button"
                 disabled={isExporting}
                 onClick={() => onChangeTable(preset.id)}
-                title={`${preset.label} · ${preset.vibe}`}
+                title={`${meta.label} · ${meta.vibe}`}
                 className={`${
                   active ? 'liquid-key-active' : 'liquid-key'
-                } flex flex-col items-center gap-1 rounded-xl p-1 disabled:opacity-40 cursor-pointer`}
+                } flex flex-col items-center gap-1 rounded-xl p-1 min-w-0 disabled:opacity-40 cursor-pointer`}
               >
                 <img
                   src={preset.textureUrl}
-                  alt={preset.label}
+                  alt={meta.label}
                   loading="lazy"
                   className="h-6 w-full rounded-lg object-cover ring-1 ring-black/10"
                 />
                 <span
-                  className={`text-xs leading-tight truncate w-full text-center ${
+                  className={`text-xs leading-tight tracking-tight whitespace-nowrap truncate w-full text-center ${
                     active ? 'font-bold text-blue-800' : 'font-medium text-slate-700'
                   }`}
                 >
-                  {preset.shortLabel}
+                  {meta.shortLabel}
                 </span>
               </button>
             );
@@ -114,22 +118,22 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
               type="button"
               disabled={isExporting}
               onClick={() => onChangeTable('custom')}
-              title="切换至已上传的自定义桌面"
+              title={t.tableMaterial.customTableSwitchTitle}
               className={`${
                 tableStyle === 'custom' ? 'liquid-key-active' : 'liquid-key'
-              } flex flex-col items-center gap-1 rounded-xl p-1 disabled:opacity-40 cursor-pointer`}
+              } flex flex-col items-center gap-1 rounded-xl p-1 min-w-0 disabled:opacity-40 cursor-pointer`}
             >
               <img
                 src={customTableThumbUrl}
-                alt="自定义桌面"
+                alt={t.tableMaterial.customTableAlt}
                 className="h-6 w-full rounded-lg object-cover ring-1 ring-black/10"
               />
               <span
-                className={`text-xs leading-tight truncate w-full text-center ${
+                className={`text-xs leading-tight tracking-tight whitespace-nowrap truncate w-full text-center ${
                   tableStyle === 'custom' ? 'font-bold text-blue-800' : 'font-medium text-slate-700'
                 }`}
               >
-                自定义
+                {t.tableMaterial.tables.custom.shortLabel}
               </span>
             </button>
           ) : (
@@ -137,13 +141,15 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
               type="button"
               disabled={isExporting}
               onClick={onTriggerCustomTableUpload}
-              title="上传自己的实景桌面图片"
-              className="flex flex-col items-center justify-center gap-1 rounded-xl p-1 border-[1.5px] border-dashed border-slate-400/60 bg-white/70 text-slate-600 hover:border-blue-500 hover:bg-white hover:text-blue-700 disabled:opacity-40 transition cursor-pointer"
+              title={t.tableMaterial.customTableUploadTitle}
+              className="flex flex-col items-center justify-center gap-1 rounded-xl p-1 min-w-0 border-[1.5px] border-dashed border-slate-400/60 bg-white/70 text-slate-600 hover:border-blue-500 hover:bg-white hover:text-blue-700 disabled:opacity-40 transition cursor-pointer"
             >
               <span className="h-6 flex items-center justify-center">
                 <Upload className="h-3.5 w-3.5" />
               </span>
-              <span className="text-xs leading-tight font-medium">上传</span>
+              <span className="text-xs leading-tight font-medium whitespace-nowrap truncate w-full text-center">
+                {t.tableMaterial.customTableUpload}
+              </span>
             </button>
           )}
         </div>
@@ -151,23 +157,26 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
 
       {/* 8 PBR Physical Block Materials (Balanced 2x4 grid) */}
       <div className="space-y-1.5">
-        <span className="text-xs font-medium text-slate-600 block">小方块物理质感</span>
+        <span className="text-xs font-medium text-slate-600 block whitespace-nowrap">
+          {t.tableMaterial.blockMaterialLabel}
+        </span>
         <div className="grid grid-cols-4 gap-1.5">
           {MATERIAL_PRESETS.map((opt) => {
             const active = material === opt.id;
+            const meta = t.tableMaterial.materials[opt.id];
             return (
               <button
                 key={opt.id}
                 type="button"
                 disabled={isExporting}
                 onClick={() => onChangeMaterial(opt.id)}
-                title={`${opt.label}：${opt.desc}`}
+                title={`${meta.label}：${meta.desc}`}
                 className={`${
                   active ? 'liquid-key-active' : 'liquid-key'
-                } flex items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 disabled:opacity-40 cursor-pointer`}
+                } flex items-center justify-center gap-0.5 rounded-xl px-0.5 py-1.5 min-w-0 disabled:opacity-40 cursor-pointer`}
               >
                 <span
-                  className="h-4 w-4 rounded-[5px] shrink-0 relative overflow-hidden"
+                  className="h-3.5 w-3.5 rounded-[4px] shrink-0 relative overflow-hidden"
                   style={{
                     background: opt.swatchGradient,
                     boxShadow:
@@ -181,11 +190,11 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
                   }}
                 />
                 <span
-                  className={`text-xs whitespace-nowrap ${
+                  className={`text-[11px] leading-tight tracking-tight whitespace-nowrap truncate ${
                     active ? 'font-bold text-blue-800' : 'font-medium text-slate-700'
                   }`}
                 >
-                  {opt.shortLabel}
+                  {meta.shortLabel}
                 </span>
               </button>
             );

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Crop, ImagePlus, RotateCcw } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface SourceImageCardProps {
   previewThumbUrl: string;
@@ -18,16 +19,22 @@ export const SourceImageCard: React.FC<SourceImageCardProps> = ({
   onOpenCrop,
   onResetDemo,
 }) => {
+  const { t } = useI18n();
+
   return (
     <section className="liquid-subcard rounded-2xl px-2.5 py-2 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80">
             01
           </span>
-          <h2 className="text-xs font-bold text-slate-900">切割底图</h2>
+          <h2 className="text-xs font-bold text-slate-900 whitespace-nowrap">
+            {t.sourceImage.title}
+          </h2>
         </div>
-        <span className="text-xs text-slate-500">支持拖拽到画布</span>
+        <span className="text-xs text-slate-500 truncate whitespace-nowrap">
+          {t.sourceImage.dragHint}
+        </span>
       </div>
 
       <div className="flex items-center gap-2.5">
@@ -35,7 +42,7 @@ export const SourceImageCard: React.FC<SourceImageCardProps> = ({
           {previewThumbUrl && (
             <img
               src={previewThumbUrl}
-              alt="当前切割底图"
+              alt={t.sourceImage.alt}
               className="h-full w-full object-cover"
             />
           )}
@@ -43,19 +50,21 @@ export const SourceImageCard: React.FC<SourceImageCardProps> = ({
 
         <div className="flex-1 min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="text-xs font-medium text-slate-700 truncate">
-              {hasCustomImage ? '自定义底图 · 1:1 裁切' : '默认示例人像 · 1:1 裁切'}
+            <span className="text-xs font-medium text-slate-700 truncate whitespace-nowrap">
+              {hasCustomImage
+                ? t.sourceImage.customCropStatus
+                : t.sourceImage.defaultCropStatus}
             </span>
             {hasCustomImage && (
               <button
                 type="button"
                 disabled={isExporting}
                 onClick={onResetDemo}
-                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-500 hover:text-blue-700 disabled:opacity-40 transition cursor-pointer"
-                title="恢复默认示例人像"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-500 hover:text-blue-700 disabled:opacity-40 whitespace-nowrap transition cursor-pointer"
+                title={t.sourceImage.resetTitle}
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>恢复默认</span>
+                <RotateCcw className="h-3 w-3 shrink-0" />
+                <span>{t.sourceImage.resetLabel}</span>
               </button>
             )}
           </div>
@@ -65,11 +74,13 @@ export const SourceImageCard: React.FC<SourceImageCardProps> = ({
               type="button"
               disabled={isExporting}
               onClick={onTriggerUpload}
-              title="上传本地图片（也支持直接拖拽到右侧预览舞台）"
-              className="liquid-key flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-40 cursor-pointer"
+              title={t.sourceImage.uploadTitle}
+              className="liquid-key flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap disabled:opacity-40 cursor-pointer"
             >
               <ImagePlus className="h-3.5 w-3.5 text-blue-600 shrink-0" />
-              <span className="truncate">{hasCustomImage ? '更换底图' : '上传图片'}</span>
+              <span className="truncate">
+                {hasCustomImage ? t.sourceImage.replaceLabel : t.sourceImage.uploadLabel}
+              </span>
             </button>
 
             {hasCustomImage && (
@@ -77,11 +88,11 @@ export const SourceImageCard: React.FC<SourceImageCardProps> = ({
                 type="button"
                 disabled={isExporting}
                 onClick={onOpenCrop}
-                title="调整 1:1 裁切区域"
-                className="liquid-key inline-flex shrink-0 items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                title={t.sourceImage.cropTitle}
+                className="liquid-key inline-flex shrink-0 items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700 whitespace-nowrap disabled:opacity-40 cursor-pointer"
               >
-                <Crop className="h-3.5 w-3.5 text-blue-600" />
-                <span>裁切</span>
+                <Crop className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                <span>{t.sourceImage.cropLabel}</span>
               </button>
             )}
           </div>

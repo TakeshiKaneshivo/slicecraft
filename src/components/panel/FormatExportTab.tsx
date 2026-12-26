@@ -1,7 +1,6 @@
 import React from 'react';
 import { RectangleVertical, Square } from 'lucide-react';
 import {
-  DEFAULT_VIDEO_DURATION,
   VIDEO_DURATION_OPTIONS,
   type AnimationConfig,
   type AspectRatio,
@@ -12,6 +11,7 @@ import {
   type MotionBlurSamples,
   type VideoDuration,
 } from '../../engine/types';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface FormatExportTabProps {
   animConfig: AnimationConfig;
@@ -24,55 +24,15 @@ interface FormatExportTabProps {
 
 const ASPECT_OPTIONS: ReadonlyArray<{
   id: AspectRatio;
-  title: string;
-  use: string;
   Icon: typeof Square;
 }> = [
-  { id: '1:1', title: '1:1 方形', use: '小红书 / INS / 头像', Icon: Square },
-  { id: '9:16', title: '9:16 竖屏', use: '抖音 / Reels / 视频号', Icon: RectangleVertical },
+  { id: '1:1', Icon: Square },
+  { id: '9:16', Icon: RectangleVertical },
 ];
 
-const GRID_OPTIONS: ReadonlyArray<{
-  value: GridResolution;
-  title: string;
-  tag: string;
-  desc: string;
-}> = [
-  {
-    value: 64,
-    title: '64×64',
-    tag: '复古粗颗粒',
-    desc: '方格明显，切割轮次少、节奏更干脆',
-  },
-  {
-    value: 128,
-    title: '128×128',
-    tag: '均衡推荐',
-    desc: '像素感与清晰度黄金平衡，默认首选',
-  },
-  {
-    value: 256,
-    title: '256×256',
-    tag: '超清细密',
-    desc: '极致还原原图细节，后段切分更绵密',
-  },
-];
-
-const QUICK_DURATIONS: ReadonlyArray<{ value: VideoDuration; label: string }> = [
-  { value: 30, label: '30s 紧凑快切' },
-  { value: 45, label: '45s 舒缓默认' },
-  { value: 60, label: '60s 超长沉浸' },
-];
-
-function getDurationPaceLabel(sec: VideoDuration): string {
-  if (sec <= 30) return '紧凑快切';
-  if (sec === 35) return '明快';
-  if (sec === 40) return '流畅';
-  if (sec === DEFAULT_VIDEO_DURATION) return '舒缓默认';
-  if (sec === 50) return '从容';
-  if (sec === 55) return '深度解压';
-  return '超长沉浸';
-}
+const GRID_VALUES: readonly GridResolution[] = [64, 128, 256];
+const QUICK_DURATION_VALUES: ReadonlyArray<30 | 45 | 60> = [30, 45, 60];
+const MOTION_BLUR_VALUES: readonly MotionBlurSamples[] = [1, 4, 8];
 
 export const FormatExportTab: React.FC<FormatExportTabProps> = ({
   animConfig,
@@ -82,26 +42,31 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
   onChangeAnimConfig,
   onChangeExportConfig,
 }) => {
-  const activeGridMeta =
-    GRID_OPTIONS.find((g) => g.value === animConfig.maxGrid) ?? GRID_OPTIONS[1];
+  const { t } = useI18n();
+  const activeGridMeta = t.formatExport.grids[animConfig.maxGrid];
 
   return (
     <>
       {/* 01 Aspect Ratio, Grid Precision & Duration */}
       <section className="liquid-subcard rounded-2xl p-3 space-y-3">
         <div className="flex items-center gap-1.5">
-          <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80">
+          <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80 shrink-0">
             01
           </span>
-          <h2 className="text-xs font-bold text-slate-900">画幅与切割细腻度</h2>
+          <h2 className="text-xs font-bold text-slate-900 whitespace-nowrap truncate">
+            {t.formatExport.section01Title}
+          </h2>
         </div>
 
         {/* Aspect Ratio */}
         <div className="space-y-1.5">
-          <span className="text-xs font-medium text-slate-600 block">视频画幅比例</span>
+          <span className="text-xs font-medium text-slate-600 block whitespace-nowrap">
+            {t.formatExport.aspectRatioLabel}
+          </span>
           <div className="grid grid-cols-2 gap-1.5">
-            {ASPECT_OPTIONS.map(({ id, title, use, Icon }) => {
+            {ASPECT_OPTIONS.map(({ id, Icon }) => {
               const active = animConfig.aspectRatio === id;
+              const meta = t.formatExport.aspects[id];
               return (
                 <button
                   key={id}
@@ -113,23 +78,25 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
                   }}
                   className={`${
                     active ? 'liquid-key-active' : 'liquid-key'
-                  } rounded-xl p-2 text-left disabled:opacity-40 cursor-pointer`}
+                  } rounded-xl p-2 text-left min-w-0 disabled:opacity-40 cursor-pointer`}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <Icon
                       className={`h-3.5 w-3.5 shrink-0 ${
                         active ? 'text-blue-600' : 'text-slate-400'
                       }`}
                     />
                     <span
-                      className={`text-xs font-bold ${
+                      className={`text-xs font-bold whitespace-nowrap truncate ${
                         active ? 'text-blue-800' : 'text-slate-900'
                       }`}
                     >
-                      {title}
+                      {meta.title}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5 truncate">{use}</div>
+                  <div className="text-xs text-slate-500 mt-0.5 whitespace-nowrap truncate">
+                    {meta.use}
+                  </div>
                 </button>
               );
             })}
@@ -139,31 +106,38 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
         {/* Grid Precision */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-600">最终像素网格精度</span>
-            <span className="font-semibold text-blue-700">{activeGridMeta.tag}</span>
+            <span className="font-medium text-slate-600 whitespace-nowrap truncate">
+              {t.formatExport.gridPrecisionLabel}
+            </span>
+            <span className="font-semibold text-blue-700 shrink-0 whitespace-nowrap">
+              {activeGridMeta.tag}
+            </span>
           </div>
           <div className="grid grid-cols-3 gap-1.5">
-            {GRID_OPTIONS.map((g) => {
-              const active = animConfig.maxGrid === g.value;
+            {GRID_VALUES.map((value) => {
+              const active = animConfig.maxGrid === value;
+              const meta = t.formatExport.grids[value];
               return (
                 <button
-                  key={g.value}
+                  key={value}
                   type="button"
                   disabled={isExporting}
-                  onClick={() => onChangeAnimConfig({ maxGrid: g.value })}
-                  title={g.desc}
+                  onClick={() => onChangeAnimConfig({ maxGrid: value })}
+                  title={meta.desc}
                   className={`${
                     active ? 'liquid-key-active' : 'liquid-key'
-                  } rounded-xl p-2 text-center disabled:opacity-40 cursor-pointer`}
+                  } rounded-xl p-2 text-center min-w-0 disabled:opacity-40 cursor-pointer`}
                 >
                   <div
-                    className={`font-mono text-xs font-bold ${
+                    className={`font-mono text-xs font-bold whitespace-nowrap ${
                       active ? 'text-blue-800' : 'text-slate-900'
                     }`}
                   >
-                    {g.title}
+                    {value}×{value}
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5">{g.tag}</div>
+                  <div className="text-xs text-slate-500 mt-0.5 whitespace-nowrap truncate">
+                    {meta.tag}
+                  </div>
                 </button>
               );
             })}
@@ -173,11 +147,17 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
         {/* Video Duration (30s–60s, 5s step, default 45s) */}
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <label htmlFor="videoDurationSlider" className="font-medium text-slate-600">
-              成片总时长
+            <label
+              htmlFor="videoDurationSlider"
+              className="font-medium text-slate-600 whitespace-nowrap truncate"
+            >
+              {t.formatExport.durationLabel}
             </label>
-            <span className="font-mono font-bold text-blue-700 whitespace-nowrap">
-              {animConfig.durationSec}秒 · {getDurationPaceLabel(animConfig.durationSec)}
+            <span className="font-mono font-bold text-blue-700 shrink-0 whitespace-nowrap">
+              {t.formatExport.durationReadout(
+                animConfig.durationSec,
+                t.formatExport.durationPace(animConfig.durationSec),
+              )}
             </span>
           </div>
 
@@ -198,21 +178,21 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
           />
 
           <div className="grid grid-cols-3 gap-1.5">
-            {QUICK_DURATIONS.map((preset) => {
-              const active = animConfig.durationSec === preset.value;
+            {QUICK_DURATION_VALUES.map((sec) => {
+              const active = animConfig.durationSec === sec;
               return (
                 <button
-                  key={preset.value}
+                  key={sec}
                   type="button"
                   disabled={isExporting}
-                  onClick={() => onChangeAnimConfig({ durationSec: preset.value })}
+                  onClick={() => onChangeAnimConfig({ durationSec: sec })}
                   className={`${
                     active
                       ? 'liquid-key-active font-bold text-blue-800'
                       : 'liquid-key font-semibold text-slate-700'
-                  } rounded-xl py-1.5 text-xs disabled:opacity-40 cursor-pointer`}
+                  } rounded-xl py-1.5 px-1 text-xs whitespace-nowrap truncate min-w-0 disabled:opacity-40 cursor-pointer`}
                 >
-                  {preset.label}
+                  {t.formatExport.quickDurations[sec]}
                 </button>
               );
             })}
@@ -223,27 +203,31 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
       {/* 02 Encoding Quality & SSAA */}
       <section className="liquid-subcard rounded-2xl p-3 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="px-1.5 py-0.5 rounded-md font-mono text-xs font-bold bg-blue-100/85 text-blue-700 border border-blue-200/80 shrink-0">
               02
             </span>
-            <h2 className="text-xs font-bold text-slate-900">导出清晰度与抗锯齿</h2>
+            <h2 className="text-xs font-bold text-slate-900 whitespace-nowrap truncate">
+              {t.formatExport.section02Title}
+            </h2>
           </div>
           <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+            className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${
               webCodecsReady
                 ? 'bg-emerald-500/12 text-emerald-700'
                 : 'bg-amber-500/12 text-amber-700'
             }`}
           >
-            {webCodecsReady ? '硬件加速' : '兼容模式'}
+            {webCodecsReady ? t.formatExport.hwAccelBadge : t.formatExport.compatBadge}
           </span>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           {/* Resolution */}
-          <div className="space-y-1">
-            <span className="text-xs font-medium text-slate-600 block">分辨率</span>
+          <div className="space-y-1 min-w-0">
+            <span className="text-xs font-medium text-slate-600 block whitespace-nowrap truncate">
+              {t.formatExport.resolutionLabel}
+            </span>
             <div className="liquid-well grid grid-cols-2 gap-1 rounded-xl p-1">
               {(['1080', '720'] as ExportResolution[]).map((r) => {
                 const active = exportConfig.resolution === r;
@@ -253,7 +237,7 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
                     type="button"
                     disabled={isExporting}
                     onClick={() => onChangeExportConfig({ resolution: r })}
-                    className={`rounded-lg py-1 font-mono text-xs transition disabled:opacity-40 cursor-pointer ${
+                    className={`rounded-lg py-1 font-mono text-xs whitespace-nowrap transition disabled:opacity-40 cursor-pointer ${
                       active
                         ? 'liquid-pill-active font-bold text-blue-800'
                         : 'border border-transparent text-slate-600 hover:bg-white/60 hover:text-slate-900'
@@ -267,8 +251,10 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
           </div>
 
           {/* FPS */}
-          <div className="space-y-1">
-            <span className="text-xs font-medium text-slate-600 block">帧率</span>
+          <div className="space-y-1 min-w-0">
+            <span className="text-xs font-medium text-slate-600 block whitespace-nowrap truncate">
+              {t.formatExport.fpsLabel}
+            </span>
             <div className="liquid-well grid grid-cols-2 gap-1 rounded-xl p-1">
               {([60, 30] as ExportFps[]).map((f) => {
                 const active = exportConfig.fps === f;
@@ -278,7 +264,7 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
                     type="button"
                     disabled={isExporting}
                     onClick={() => onChangeExportConfig({ fps: f })}
-                    className={`rounded-lg py-1 font-mono text-xs transition disabled:opacity-40 cursor-pointer ${
+                    className={`rounded-lg py-1 font-mono text-xs whitespace-nowrap transition disabled:opacity-40 cursor-pointer ${
                       active
                         ? 'liquid-pill-active font-bold text-blue-800'
                         : 'border border-transparent text-slate-600 hover:bg-white/60 hover:text-slate-900'
@@ -295,17 +281,15 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
         {/* Motion Blur / SSAA */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-600">甩刀动态模糊 + 超采样</span>
-            <span className="text-slate-500">越高越丝滑</span>
+            <span className="font-medium text-slate-600 shrink-0 whitespace-nowrap">
+              {t.formatExport.motionBlurLabel}
+            </span>
+            <span className="text-slate-500 truncate whitespace-nowrap">
+              {t.formatExport.motionBlurHint}
+            </span>
           </div>
           <div className="liquid-well grid grid-cols-3 gap-1 rounded-xl p-1">
-            {(
-              [
-                { v: 1, label: '关闭 · 极速' },
-                { v: 4, label: '4× 推荐' },
-                { v: 8, label: '8× 影院' },
-              ] as Array<{ v: MotionBlurSamples; label: string }>
-            ).map(({ v, label }) => {
+            {MOTION_BLUR_VALUES.map((v) => {
               const active = exportConfig.motionBlur === v;
               return (
                 <button
@@ -313,13 +297,13 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
                   type="button"
                   disabled={isExporting}
                   onClick={() => onChangeExportConfig({ motionBlur: v })}
-                  className={`rounded-lg py-1.5 text-xs transition disabled:opacity-40 cursor-pointer ${
+                  className={`rounded-lg py-1.5 px-1 text-xs whitespace-nowrap truncate min-w-0 transition disabled:opacity-40 cursor-pointer ${
                     active
                       ? 'liquid-pill-active font-bold text-blue-800'
                       : 'border border-transparent text-slate-600 hover:bg-white/60 hover:text-slate-900'
                   }`}
                 >
-                  {label}
+                  {t.formatExport.motionBlurOptions[v]}
                 </button>
               );
             })}

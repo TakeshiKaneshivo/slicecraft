@@ -256,6 +256,8 @@ async function exportViaWorker(args: {
           isHardware: msg.isHardware,
           usedWorker: true,
           encoderName: msg.encoderName,
+          encoderCodec: msg.encoderCodec,
+          encoderHasAudio: msg.hasAudio,
         });
         cleanup();
         resolve({
@@ -619,6 +621,8 @@ async function exportViaWebCodecs(args: {
           isHardware,
           usedWorker: false,
           encoderName: encoderLabel,
+          encoderCodec: encoderConfig.codec,
+          encoderHasAudio: willMuxAudio,
         });
 
         // Allow UI paint in foreground, use unthrottled MessageChannel when tab is hidden
@@ -641,6 +645,8 @@ async function exportViaWebCodecs(args: {
       isHardware,
       usedWorker: false,
       encoderName: encoderLabel,
+      encoderCodec: encoderConfig.codec,
+      encoderHasAudio: willMuxAudio,
     });
 
     // Overlap VideoEncoder flush with batched AAC encoding of pre-rendered stereo track
@@ -694,6 +700,8 @@ async function exportViaWebCodecs(args: {
     isHardware,
     usedWorker: false,
     encoderName: finalLabel,
+    encoderCodec: encoderConfig.codec,
+    encoderHasAudio: hasAudioEncoded,
   });
 
   return {
@@ -796,6 +804,7 @@ async function exportViaMediaRecorder(args: {
         isHardware: false,
         usedWorker: false,
         encoderName: `MediaRecorder (${mimeType.split(';')[0]})`,
+        mediaRecorderMime: mimeType.split(';')[0],
       });
     }
 
@@ -826,6 +835,7 @@ async function exportViaMediaRecorder(args: {
     isHardware: false,
     usedWorker: false,
     encoderName: 'MediaRecorder',
+    mediaRecorderMime: mimeType.split(';')[0],
   });
 
   return {
