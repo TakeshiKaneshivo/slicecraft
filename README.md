@@ -1,37 +1,95 @@
-# SliceCraft
+# SliceCraft · 一刀切出像素画
 
-一刀切出像素画 — Turn any photo into a satisfying 3D ASMR slicing pixel-art animation, rendered and exported 100% locally in your browser.
+简体中文 | [English](./README.en.md) | [日本語](./README.ja.md)
 
-**Live Demo**: [https://slicecraft.pages.dev](https://slicecraft.pages.dev)
+将任意图片转化为解压的 3D ASMR 像素画切割动画——实时渲染、程序化音效合成与 MP4 视频导出 **100% 在本地浏览器内完成**，图片永不离开你的设备。
 
-## Features
+**在线体验**：[https://slicecraft.pages.dev](https://slicecraft.pages.dev)
 
-- **Real-time 3D Slicing Engine**: Built with Three.js custom shaders, dual-hand & chef-knife animation, 90° board turn, and progressive pixelation.
-- **8 PBR Block Materials**: Chocolate, Jelly, Sugar Frost, Ceramic, Clay, Kinetic Sand, Metallic Candy, and Jade Stone — each with macro detail maps and optical shading.
-- **4 Craft Tabletops + Custom Upload**: Oak, Walnut, Carrara Marble, Slate Atelier, or your own background image.
-- **6 Procedural ASMR Sound Packs**: Synthesized Web Audio slicing & ambience with inline audition.
-- **100% Local MP4 Export**: Accelerated via `OffscreenCanvas` Worker + WebCodecs (`VideoEncoder` / `AudioEncoder`) and `mp4-muxer` — your images never leave your device.
-- **Multi-language UI**: Chinese (中文), English, and Japanese (日本語).
+## 效果演示
 
-## Browser Support
+https://github.com/user-attachments/assets/f9a8fd10-cb47-49b3-8d59-0414f30c102c
 
-- **Recommended**: Desktop Chrome or Microsoft Edge (full WebGL2 + WebCodecs hardware-accelerated MP4 export).
-- **Privacy**: All image processing, audio synthesis, and video encoding happen strictly inside your browser.
+> 建议开启声音观看，体验完整的 ASMR 落刀音效与升华收尾。
 
-## Development
+## 核心功能
+
+### 1. 实时 3D 切割引擎与交互预览
+- 基于 Three.js 与自定义 GLSL 着色器，实时呈现逐段拉链式切缝、倒角开裂与渐进式像素化演出。
+- 内置交互式播放控制栏：支持播放/暂停、从头播放、进度条拖拽、预览静音切换（不影响导出音轨），以及**切割阶段里程碑一键跳转**。
+
+### 2. 底图导入与 1:1 裁切
+- 支持上传 `PNG` / `JPG` / `WebP` / `GIF` 本地图片，或直接将图片**拖拽至预览画布**即时替换。
+- 内置交互式 **1:1 裁切弹窗**（拖拽移动、滚轮/滑块缩放、居中重置），并支持一键恢复默认示例人像。
+
+### 3. 8 种 PBR 物理方块材质
+每种材质均配备微距细节贴图与专属光学着色：
+- **经典黑巧**：调温可可脂丝绸缎光与脆切倒角微屑
+- **水晶果冻**：水润弯月高光、内部彩色折射焦散与 3D 悬浮气泡
+- **磨砂冰糖**：多面晶体解理面与霜白脆裂边缘
+- **窑变釉瓷**：双层厚釉玻璃清漆浮于哥窑冰裂开片之上
+- **软陶黏土**：手工指腹微起伏、宽润刀压圆肩与天鹅绒哑光
+- **太空动力沙**：压实石英细沙微影与干松微粒切边
+- **糖果金属**：CNC 发丝拉丝铝板与各向异性金属光带
+- **温润玉石**：油光抛光表层、深层羊脂棉絮与边缘透光
+
+### 4. 4 种实景桌面 + 自定义背景
+- 内置 **暖橡木手工砧板**、**胡桃木烘焙台**、**意式卡拉拉大理石**、**深灰手工岩板** 4 种实景台面。
+- 支持上传任意自定义图片作为实景桌面背景，并可随时更换或移除。
+
+### 5. 高度可定制的刀具演出与双手游走
+- **3 种出镜手型与刀具**：真实人手 + 实拍牛刀、黑手套主厨 + 实拍牛刀、实拍日式牛刀（无手极简模式）。
+- **6 种切刀动作风格**：推拉片切（默认）、主厨摇切、甜品稳压、厨师连剁、斜刃轻划、前推直切。
+- **3 档真人微动作（Humanize）**：生动 / 细腻 / 关闭，模拟自然手腕弯曲与发力张力。
+- **换向与左手协同**：支持 **顺手转板 90°** 与 **传统转腕切** 两种换向方式，可开启 **左手猫爪扶稳**（大块切割与转板时协同扶稳并自动退指避让）。
+
+### 6. 12 套程序化 ASMR 音效 + 静音导出
+全部音效通过 Web Audio API 实时程序化合成，支持带升华收尾的**在线试听**：
+- Q 弹糯果冻（默认）、竹韵空灵、冰糖碎晶、温润玉磬、沙沙动力沙、青瓷雨滴
+- 糖果八音盒、晶脆糖果、麻将脆轴、极脆黑巧、气泡脆珠、原版木琴
+- **静音导出**：无音轨输出，方便后期自由搭配 BGM
+
+### 7. 画幅、像素精度与成片时长
+- **2 种画幅比例**：`1:1` 方形（小红书 / INS / 头像）与 `9:16` 竖屏（抖音 / Reels / 视频号）。
+- **3 档最终像素网格精度**：`64×64`（复古粗颗粒）、`128×128`（均衡推荐）、`256×256`（超清细密）。
+- **7 档成片时长**：`30s`–`60s`（每 5 秒一档，提供 `30s` / `45s` / `60s` 快捷预设）。
+
+### 8. 100% 本地极速 MP4 导出
+- 采用 `OffscreenCanvas` Web Worker 离屏渲染 + WebCodecs（`VideoEncoder` / `AudioEncoder`）硬件加速优先 + `mp4-muxer` 本地封装。
+- 支持 `720p` / `1080p` 分辨率、`30` / `60 fps` 帧率，以及 **甩刀动态模糊 + 超采样抗锯齿**（关闭 / 4× / 8×）。
+- 导出过程提供实时进度、编码帧率、预计剩余时间（ETA）、防息屏（Wake Lock）与随时取消；在不支持 WebCodecs 的浏览器自动降级为 `MediaRecorder` 兼容模式（无音轨）。
+
+### 9. 三语界面
+- 内置 **简体中文**、**English**、**日本語** 三语 UI，右上角一键即时切换。
+
+## 浏览器支持与隐私说明
+
+- **推荐环境**：桌面端 Google Chrome 或 Microsoft Edge（完整支持 WebGL2 + WebCodecs 硬件加速 H.264/AAC MP4 导出）。
+- **兼容降级**：其他现代浏览器可正常预览，并在导出时自动切换至 `MediaRecorder` 兼容模式（无音轨）。
+- **本地隐私**：所有图片裁切、3D 渲染、ASMR 音频合成与视频编码均严格在本地浏览器内执行，不会上传任何用户图片或数据。
+
+## 技术栈
+
+- **前端框架**：React 19 + TypeScript + Vite 6 + Tailwind CSS v4
+- **3D 渲染**：Three.js + 自定义 GLSL 着色器
+- **音频引擎**：Web Audio API（实时程序化 ASMR 合成 + 离线音轨渲染）
+- **视频导出**：`OffscreenCanvas` Worker + WebCodecs + `mp4-muxer`（带 `MediaRecorder` 降级）
+
+## 本地开发
 
 ```bash
 pnpm install
 pnpm dev
 ```
 
-Build for production:
+类型检查与生产构建：
 
 ```bash
+pnpm typecheck
 pnpm build
 pnpm preview
 ```
 
-## License
+## 开源协议
 
 [MIT](./LICENSE)
