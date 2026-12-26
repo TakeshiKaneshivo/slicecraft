@@ -47,6 +47,7 @@ import {
 } from './timeline';
 import type {
   AspectRatio,
+  ExportRenderPathCounts,
   HandStyle,
   HumanizeLevel,
   ImagePyramid,
@@ -58,6 +59,7 @@ import type {
   TimelineState,
   TurnMode,
 } from './types';
+import { createVoronoiLutTexture } from './voronoiLut';
 
 // Exact zero-mean sub-pixel SSAA patterns so transitioning between 1x/2x/4x/8x never shifts the frame
 const JITTER_1: ReadonlyArray<readonly [number, number]> = [[0, 0]];
@@ -295,8 +297,17 @@ export class SliceSceneRenderer {
   private loadedMaterialStyle: MaterialStyle | null = null;
   private materialIndex = 1;
   private activeMatDetailTex: THREE.Texture | null = null;
+  private voronoiLutTex: THREE.DataTexture | null = null;
   private matLoadVersion = 0;
   private pendingMatPromise: Promise<void> | null = null;
+  private exportStats: ExportRenderPathCounts = {
+    singleDirect: 0,
+    singleRt: 0,
+    splitDirect: 0,
+    splitOverlap: 0,
+    fullMulti: 0,
+    totalSamples: 0,
+  };
 
   private lastBevelBeforeKey = '';
   private lastBevelAfterKey = '';
@@ -535,6 +546,7 @@ export class SliceSceneRenderer {
     this.quadScene.add(this.quadMesh);
 
     this.resize(this.width, this.height, aspectRatio);
+    this.ensureVoronoiLutIfNeeded(Boolean(options?.preloadedAssets));
 
     if (options?.preloadedAssets) {
       this.applyPreloadedAssets(options.preloadedAssets, materialStyle, tableStyle);
@@ -623,6 +635,32 @@ export class SliceSceneRenderer {
     }
   }
 
+  private ensureVoronoiLutIfNeeded(eagerInit = false): void {
+    if (this.materialIndex !== 2) return;
+    if (!this.voronoiLutTex) {
+      this.voronoiLutTex = createVoronoiLutTexture();
+      this.slabUniforms.uVoronoiMap.value = this.voronoiLutTex;
+      if (eagerInit) {
+        this.renderer.initTexture(this.voronoiLutTex);
+      }
+    }
+  }
+
+  resetExportStats(): void {
+    this.exportStats = {
+      singleDirect: 0,
+      singleRt: 0,
+      splitDirect: 0,
+      splitOverlap: 0,
+      fullMulti: 0,
+      totalSamples: 0,
+    };
+  }
+
+  getExportStats(): ExportRenderPathCounts {
+    return { ...this.exportStats };
+  }
+
   getCustomTableAsset(): CustomTableAsset | null {
     return this.customTableAsset;
   }
@@ -680,6 +718,7 @@ export class SliceSceneRenderer {
         mat.needsUpdate = true;
       }
     }
+    this.ensureVoronoiLutIfNeeded(false);
 
     const version = ++this.matLoadVersion;
     const meta = getMaterialDetailMeta(style);
@@ -1234,10 +1273,30 @@ export class SliceSceneRenderer {
     }
   }
 
-  private renderSinglePass(state: TimelineState): void {
-    const sceneRT = this.ensureSceneRTMsaa();
+  private renderSinglePass(state: TimelineState, recordStats = false): void {
     this.slabUniforms.uTemporalShadow.value = 0;
-    this.applyState(state, JITTER_1[0]);
+    this.applySlabAndShadowState(state);
+    const { showRight, showLeft } = this.applyHandsAndCameraState(state, JITTER_1[0]);
+
+    // Zero-regression direct default-FB output: strictly when MSAA is off (export) AND no translucent
+    // hands are drawn (30x30 opaque tabletop covers 100% of viewport in 1:1 & 9:16; no alpha blending).
+    if (this.msaaSamples === 0 && !showRight && !showLeft) {
+      this.slabUniforms.uDirectPresent.value = 1;
+      try {
+        this.renderer.setRenderTarget(null);
+        this.renderer.clear(true, true, false);
+        this.renderer.render(this.scene, this.camera);
+      } finally {
+        this.slabUniforms.uDirectPresent.value = 0;
+      }
+      if (recordStats) {
+        this.exportStats.singleDirect++;
+        this.exportStats.totalSamples++;
+      }
+      return;
+    }
+
+    const sceneRT = this.ensureSceneRTMsaa();
     this.renderer.setRenderTarget(sceneRT);
     this.renderer.clear(true, true, false);
     this.renderer.render(this.scene, this.camera);
@@ -1246,6 +1305,10 @@ export class SliceSceneRenderer {
     this.quadMesh.material = this.presentMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCam);
+    if (recordStats) {
+      this.exportStats.singleRt++;
+      this.exportStats.totalSamples++;
+    }
   }
 
   /**
@@ -1389,6 +1452,8 @@ export class SliceSceneRenderer {
       this.renderer.setClearColor(0x000000, 0);
 
       if (!mayOverlap) {
+        this.exportStats.splitDirect++;
+        this.exportStats.totalSamples += effectiveSamples;
         // Fast path: render hand(s) directly into handAccumRT with premultiplied additive weight
         // (eliminates intermediate handRT + all N fullscreen accumulation bandwidth passes!)
         this.renderer.setRenderTarget(handAccumRT);
@@ -1407,6 +1472,8 @@ export class SliceSceneRenderer {
           }
         }
       } else {
+        this.exportStats.splitOverlap++;
+        this.exportStats.totalSamples += effectiveSamples;
         // Exact overlap path: composite left -> right per sample into handRT, then accumulate RGBA
         const handRT = this.ensureHandRT();
         this.configureHandDirectAccum(null);
@@ -1516,7 +1583,7 @@ export class SliceSceneRenderer {
 
     if (requestedSamples <= 1) {
       const state = evaluateTimeline(schedule, t, evalOpts);
-      this.renderSinglePass(state);
+      this.renderSinglePass(state, true);
       return 1;
     }
 
@@ -1568,7 +1635,7 @@ export class SliceSceneRenderer {
     }
 
     if (effectiveSamples <= 1) {
-      this.renderSinglePass(sMid);
+      this.renderSinglePass(sMid, true);
       return 1;
     }
 
@@ -1587,6 +1654,8 @@ export class SliceSceneRenderer {
       return effectiveSamples;
     }
 
+    this.exportStats.fullMulti++;
+    this.exportStats.totalSamples += effectiveSamples;
     this.renderMultiSamplePass(schedule, t, effectiveSamples, shutterDuration, evalOpts);
     return effectiveSamples;
   }
@@ -1628,6 +1697,7 @@ export class SliceSceneRenderer {
     this.activeLeftHandShadowTex?.dispose();
     this.handShadowPlaceholderTex.dispose();
     this.activeMatDetailTex?.dispose();
+    this.voronoiLutTex?.dispose();
     this.matDetailPlaceholderTex.dispose();
     this.handRig.dispose();
     this.leftHandRig.dispose();

@@ -5,6 +5,21 @@ import type { MaterialStyle } from './types';
  * Shared GLSL snippet for analytic soft directional shadows cast by BOTH the GPU-deformed
  * right hand + Japanese knife AND the optional left stabilizing hand onto any horizontal surface.
  */
+export const DIRECT_PRESENT_GLSL = /* glsl */ `
+uniform float uDirectPresent;
+
+vec3 applyDirectPresent(vec3 linearCol) {
+  vec3 col = max(linearCol, vec3(0.0));
+  if (uDirectPresent > 0.5) {
+    col = col / (vec3(1.0) + col * 0.12);
+    vec3 low = col * 12.92;
+    vec3 high = 1.055 * pow(col, vec3(1.0 / 2.4)) - 0.055;
+    return clamp(mix(high, low, step(col, vec3(0.0031308))), 0.0, 1.0);
+  }
+  return col;
+}
+`;
+
 export const KNIFE_SHADOW_GLSL = /* glsl */ `
 uniform vec3 uLightDir;
 uniform vec3 uKnifePos;
@@ -412,10 +427,14 @@ uniform float uPassActive;
 uniform sampler2D uMatDetailMap;
 uniform float uHasMatDetailMap;
 uniform vec4 uMatDetailParams; // (tilingScale, normalStrength, albedoStrength, lockOrientation)
+#if MATERIAL_STYLE == 2
+uniform sampler2D uVoronoiMap;
+#endif
 
 varying vec2 vImgUv;
 varying vec3 vWorldPos;
 
+${DIRECT_PRESENT_GLSL}
 ${KNIFE_SHADOW_GLSL}
 
 vec3 srgbToLinear(vec3 c) {
@@ -873,34 +892,6 @@ vec2 computeSplitInfo(vec2 uv) {
   return vec2(1.0 - omr * omr * omr, dt);
 }
 
-#if MATERIAL_STYLE == 2
-// Compact 3x3 Voronoi for crisp rock-candy internal angular crystal cleavage facets
-vec4 crystalVoronoi(vec2 x) {
-  vec2 n = floor(x);
-  vec2 f = fract(x);
-  float md = 8.0;
-  float md2 = 8.0;
-  vec2 bestId = vec2(0.0);
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 g = vec2(float(i), float(j));
-      vec2 id = n + g;
-      vec2 o = vec2(hash21(id + 1.3), hash21(id + 47.9));
-      vec2 r = g + o - f;
-      float d = dot(r, r);
-      if (d < md) {
-        md2 = md;
-        md = d;
-        bestId = id;
-      } else if (d < md2) {
-        md2 = d;
-      }
-    }
-  }
-  return vec4(sqrt(md), sqrt(md2) - sqrt(md), hash21(bestId + 11.7), hash21(bestId + 83.1));
-}
-#endif
-
 struct CellGridSample {
   vec2 centeredCell;
   float h1;
@@ -1171,10 +1162,11 @@ void main() {
       }
     #elif MATERIAL_STYLE == 2
       domeTiltBase = centeredCell * (0.42 + 0.58 * cellR2) * DOME_TILT * smoothstep(0.04, 0.30, hBase);
-      // Subtle broad angular cleavage planes (2-3 facets/cube) letting the real photographic rock-candy map lead!
-      vec4 vorC = crystalVoronoi(uv * activeGrid * 1.15 + vec2(h1, h2) * 5.0);
-      vec2 crystalFacetTilt = (vec2(vorC.z, vorC.w) - 0.5) * 0.26 * smoothstep(0.10, 0.42, hBase);
-      crystalEdgeLine = (1.0 - smoothstep(0.0, 0.038, vorC.y)) * smoothstep(0.12, 0.45, hBase) * domeFade;
+      // Pre-baked periodic 16-cell Voronoi LUT (replaces 9-tap crystalVoronoi loop + 2 sqrt calls with 1 lookup)
+      vec3 vorSample = texture2D(uVoronoiMap, (uv * activeGrid * 1.15 + vec2(h1, h2) * 5.0) * 0.0625).rgb;
+      float vorEdgeDist = vorSample.r * 0.16;
+      vec2 crystalFacetTilt = (vorSample.gb - 0.5) * 0.26 * smoothstep(0.10, 0.42, hBase);
+      crystalEdgeLine = (1.0 - smoothstep(0.0, 0.038, vorEdgeDist)) * smoothstep(0.12, 0.45, hBase) * domeFade;
       domeTiltBase += crystalFacetTilt;
     #elif MATERIAL_STYLE == 7 || MATERIAL_STYLE == 3
       float meniscusProfile = 0.24 + 0.76 * pow(clamp(cellR2 * 0.55, 0.0, 1.0), 1.15);
@@ -1467,7 +1459,7 @@ void main() {
   // Fresh cut-seam highlight pulse as the blade divides each tile
   finalLinear += mix(baseColor, vec3(1.0, 0.97, 0.92), 0.55) * cutFlash * 0.24 * knifeShadow;
 
-  gl_FragColor = vec4(max(finalLinear, vec3(0.0)), 1.0);
+  gl_FragColor = vec4(applyDirectPresent(finalLinear), 1.0);
 }
 `;
 
@@ -1515,6 +1507,7 @@ varying vec2 vUv;
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
 
+${DIRECT_PRESENT_GLSL}
 ${KNIFE_SHADOW_GLSL}
 
 vec3 srgbToLinear(vec3 c) {
@@ -1762,7 +1755,7 @@ void main() {
              * grooveTint
              * (0.45 + 0.55 * knifeShadow);
 
-  gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
+  gl_FragColor = vec4(applyDirectPresent(color), 1.0);
 }
 `;
 
@@ -1811,6 +1804,8 @@ export interface SlabUniforms {
   uMatDetailMap: THREE.IUniform<THREE.Texture>;
   uHasMatDetailMap: THREE.IUniform<number>;
   uMatDetailParams: THREE.IUniform<THREE.Vector4>;
+  uVoronoiMap: THREE.IUniform<THREE.Texture>;
+  uDirectPresent: THREE.IUniform<number>;
 }
 
 export function createSharedSlabUniforms(
@@ -1867,6 +1862,8 @@ export function createSharedSlabUniforms(
     uMatDetailMap: { value: matDetailPlaceholder },
     uHasMatDetailMap: { value: 0 },
     uMatDetailParams: { value: new THREE.Vector4(1.85, 1.95, 0.24, 0) },
+    uVoronoiMap: { value: matDetailPlaceholder },
+    uDirectPresent: { value: 0 },
   };
 }
 

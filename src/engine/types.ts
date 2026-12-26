@@ -209,6 +209,51 @@ export interface ImagePyramid {
   dispose: () => void;
 }
 
+export interface ExportRenderPathCounts {
+  singleDirect: number;
+  singleRt: number;
+  splitDirect: number;
+  splitOverlap: number;
+  fullMulti: number;
+  totalSamples: number;
+}
+
+export interface ExportSegmentPerf {
+  index: number;
+  startFrame: number;
+  endFrame: number;
+  elapsedMs: number;
+  renderMs: number;
+  videoFrameMs: number;
+  encodeCallMs: number;
+  queueWaitMs: number;
+  flushMs: number;
+}
+
+export interface ExportPerfBreakdown {
+  mode: 'multi-worker' | 'worker' | 'main-webcodecs' | 'mediarecorder';
+  workerCount: number;
+  width: number;
+  height: number;
+  fps: number;
+  totalFrames: number;
+  motionBlur: MotionBlurSamples;
+  materialStyle: MaterialStyle;
+  isMobileDevice: boolean;
+  isHardware: boolean;
+  encoderCodec: string;
+  totalMs: number;
+  prepareMs: number;
+  audioSynthMs: number;
+  renderMs: number;
+  videoFrameMs: number;
+  encodeCallMs: number;
+  queueWaitMs: number;
+  flushMuxMs: number;
+  renderPaths: ExportRenderPathCounts;
+  segments?: ExportSegmentPerf[];
+}
+
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'muxing' | 'done' | 'cancelled' | 'error';
   currentFrame: number;
@@ -226,4 +271,6 @@ export interface ExportProgress {
   encoderHasAudio?: boolean;
   mediaRecorderMime?: string;
   errorMessage?: string;
+  /** Populated on phase === 'done' for lightweight stage timing telemetry */
+  perf?: ExportPerfBreakdown;
 }

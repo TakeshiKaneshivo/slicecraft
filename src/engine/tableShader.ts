@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { KNIFE_SHADOW_GLSL, type SlabUniforms } from './slabShader';
+import { DIRECT_PRESENT_GLSL, KNIFE_SHADOW_GLSL, type SlabUniforms } from './slabShader';
 import { SLAB_HALF, SLAB_HEIGHT } from './timeline';
 
 const TABLE_VERTEX = /* glsl */ `
@@ -39,6 +39,7 @@ uniform float uMaterialStyle;
 
 varying vec3 vWorldPos;
 
+${DIRECT_PRESENT_GLSL}
 ${KNIFE_SHADOW_GLSL}
 
 float computeTableSplitT(vec2 uv) {
@@ -236,7 +237,7 @@ void main() {
   vec3 specCol    = vec3(1.0, 0.97, 0.93) * spec * totalDirectVis * effTightAO;
 
   vec3 finalLinear = ambientCol + directCol + specCol + causticAdd;
-  gl_FragColor = vec4(max(finalLinear, vec3(0.0)), 1.0);
+  gl_FragColor = vec4(applyDirectPresent(finalLinear), 1.0);
 }
 `;
 
@@ -287,6 +288,7 @@ export interface TableUniforms {
   uSliceZipDelay: THREE.IUniform<number>;
   uPassActive: THREE.IUniform<number>;
   uMaterialStyle: THREE.IUniform<number>;
+  uDirectPresent: THREE.IUniform<number>;
 }
 
 function createPlaceholderTexture(): THREE.DataTexture {
@@ -346,6 +348,7 @@ export function createTableMaterial(
     uSliceZipDelay: sharedSlab.uSliceZipDelay,
     uPassActive: sharedSlab.uPassActive,
     uMaterialStyle: { value: initialMaterialIndex },
+    uDirectPresent: sharedSlab.uDirectPresent,
   };
 
   const material = new THREE.ShaderMaterial({

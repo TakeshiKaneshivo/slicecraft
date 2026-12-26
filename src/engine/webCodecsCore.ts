@@ -9,11 +9,18 @@ export interface ProbedVideoConfig {
 export interface ExportRuntimeHints {
   isApplePlatform: boolean;
   isMobileDevice: boolean;
+  hardwareConcurrency: number;
+  deviceMemoryGb: number | null;
 }
 
 export function getExportRuntimeHints(): ExportRuntimeHints {
   if (typeof navigator === 'undefined') {
-    return { isApplePlatform: false, isMobileDevice: false };
+    return {
+      isApplePlatform: false,
+      isMobileDevice: false,
+      hardwareConcurrency: 4,
+      deviceMemoryGb: null,
+    };
   }
   const ua = navigator.userAgent || '';
   const platform = navigator.platform || '';
@@ -22,7 +29,67 @@ export function getExportRuntimeHints(): ExportRuntimeHints {
   const isApplePlatform = /Macintosh|Mac OS X|iPhone|iPad|iPod/i.test(ua) || isIPadOS;
   const isMobileDevice =
     /Android|iPhone|iPad|iPod|Mobile|Windows Phone|HarmonyOS/i.test(ua) || isIPadOS;
-  return { isApplePlatform, isMobileDevice };
+  const hardwareConcurrency =
+    typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0
+      ? navigator.hardwareConcurrency
+      : 4;
+  const rawMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const deviceMemoryGb = typeof rawMem === 'number' && rawMem > 0 ? rawMem : null;
+  return { isApplePlatform, isMobileDevice, hardwareConcurrency, deviceMemoryGb };
+}
+
+export function isPerfDiagnosticsEnabled(): boolean {
+  if (typeof globalThis === 'undefined' || !('location' in globalThis)) return false;
+  try {
+    const search = (globalThis as { location?: { search?: string } }).location?.search;
+    if (!search) return false;
+    return new URLSearchParams(search).get('perf') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function getWorkerCountOverride(): number | null {
+  if (typeof globalThis === 'undefined' || !('location' in globalThis)) return null;
+  try {
+    const search = (globalThis as { location?: { search?: string } }).location?.search;
+    if (!search) return null;
+    const raw = new URLSearchParams(search).get('workers');
+    if (!raw) return null;
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return null;
+    return Math.max(1, Math.min(4, parsed));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes safe concurrent export worker count:
+ * - Mobile devices always stay at 1 (tight VRAM + 1-2 hardware encoder session limit).
+ * - Short clips (<600 frames) stay at 1 to avoid worker startup overhead.
+ * - Multi-core desktops default to 2 workers (benchmarkable via ?workers=1..4).
+ */
+export function getRecommendedWorkerCount(
+  totalFrames: number,
+  fps: number,
+  hints: ExportRuntimeHints,
+  overrideCount?: number | null,
+): number {
+  const minFramesPerWorker = Math.max(fps * 2, 120);
+  const maxByDuration = Math.max(1, Math.floor(totalFrames / minFramesPerWorker));
+
+  if (typeof overrideCount === 'number' && Number.isFinite(overrideCount)) {
+    return Math.max(1, Math.min(4, maxByDuration, Math.floor(overrideCount)));
+  }
+
+  if (hints.isMobileDevice) return 1;
+  if (totalFrames < 600) return 1;
+  if (hints.deviceMemoryGb !== null && hints.deviceMemoryGb < 8) return 1;
+  if (hints.hardwareConcurrency >= 6) {
+    return Math.min(2, maxByDuration);
+  }
+  return 1;
 }
 
 export function getRecommendedEncoderHighWater(

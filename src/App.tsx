@@ -27,11 +27,13 @@ import {
   type AnimationConfig,
   type CropRect,
   type ExportConfig,
+  type ExportPerfBreakdown,
   type ExportProgress,
   type ImagePyramid,
   type SoundStyle,
   type TimelineState,
 } from './engine/types';
+import { isPerfDiagnosticsEnabled } from './engine/webCodecsCore';
 
 function getDefaultPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
   width: number;
@@ -40,6 +42,45 @@ function getDefaultPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']
   return aspectRatio === '9:16'
     ? { width: 720, height: 1280 }
     : { width: 960, height: 960 };
+}
+
+function copyTextExecCommandSync(text: string): boolean {
+  try {
+    if (typeof document === 'undefined') return false;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  // Run sync execCommand directly inside click gesture on non-HTTPS LAN URLs where clipboard API is absent
+  if (
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard?.writeText
+  ) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  return copyTextExecCommandSync(text);
 }
 
 function measurePreviewDimensions(
@@ -146,6 +187,9 @@ export default function App() {
   // Export state
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const [perfOverlay, setPerfOverlay] = useState<ExportPerfBreakdown | null>(null);
+  const [perfCopyState, setPerfCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const perfDiagEnabled = useMemo(() => isPerfDiagnosticsEnabled(), []);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   // Mutable engine refs
@@ -698,6 +742,10 @@ export default function App() {
     setIsPlaying(false);
     setIsExporting(true);
     isExportingRef.current = true;
+    if (perfDiagEnabled) {
+      setPerfOverlay(null);
+      setPerfCopyState('idle');
+    }
 
     const abortController = new AbortController();
     exportAbortRef.current = abortController;
@@ -726,6 +774,11 @@ export default function App() {
         signal: abortController.signal,
         onProgress: (p) => setExportProgress(p),
       });
+
+      if (perfDiagEnabled && result.perf) {
+        setPerfOverlay(result.perf);
+        setPerfCopyState('idle');
+      }
 
       triggerDownload(result.blob, result.filename);
     } catch (err) {
@@ -974,6 +1027,82 @@ export default function App() {
           onCancel={handleCancelCrop}
           onConfirm={handleConfirmCrop}
         />
+      )}
+
+      {/* Opt-in stage timing diagnostics overlay (ONLY rendered when URL includes ?perf=1) */}
+      {perfDiagEnabled && perfOverlay && (
+        <div
+          id="slice-perf-overlay"
+          className="fixed bottom-3 right-3 z-50 w-[min(92vw,360px)] rounded-2xl border border-slate-700/80 bg-slate-900/92 p-3 text-[11px] font-mono text-slate-100 shadow-2xl"
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-700/70">
+            <span className="font-bold text-sky-300">
+              Perf ({perfOverlay.mode} · W={perfOverlay.workerCount})
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = JSON.stringify(perfOverlay);
+                  void copyTextWithFallback(text).then((ok) =>
+                    setPerfCopyState(ok ? 'copied' : 'failed'),
+                  );
+                }}
+                className="rounded-md bg-sky-500/20 px-2 py-0.5 text-sky-200 hover:bg-sky-500/30 cursor-pointer"
+              >
+                {perfCopyState === 'copied'
+                  ? 'Copied'
+                  : perfCopyState === 'failed'
+                    ? 'Copy Failed'
+                    : 'Copy JSON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPerfOverlay(null)}
+                className="rounded-md bg-slate-700/70 px-1.5 py-0.5 text-slate-300 hover:bg-slate-600 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <div className="mt-1.5 space-y-0.5 text-slate-200 leading-relaxed">
+            <div>
+              {perfOverlay.width}×{perfOverlay.height}@{perfOverlay.fps} · {perfOverlay.motionBlur}× ·{' '}
+              {perfOverlay.materialStyle} · {(perfOverlay.totalMs / 1000).toFixed(2)}s (
+              {Math.round(perfOverlay.totalFrames / Math.max(0.001, perfOverlay.totalMs / 1000))} fps)
+            </div>
+            <div className="text-slate-300">
+              prep {Math.round(perfOverlay.prepareMs)}ms · audio {Math.round(perfOverlay.audioSynthMs)}ms ·
+              mux {Math.round(perfOverlay.flushMuxMs)}ms
+            </div>
+            <div className="text-slate-300">
+              render {Math.round(perfOverlay.renderMs)}ms · vf {Math.round(perfOverlay.videoFrameMs)}ms ·
+              enc {Math.round(perfOverlay.encodeCallMs)}ms · wait {Math.round(perfOverlay.queueWaitMs)}ms
+            </div>
+            <div className="text-slate-400">
+              paths: sDir={perfOverlay.renderPaths.singleDirect} sRt={perfOverlay.renderPaths.singleRt}{' '}
+              spDir={perfOverlay.renderPaths.splitDirect} spOvl={perfOverlay.renderPaths.splitOverlap}{' '}
+              full={perfOverlay.renderPaths.fullMulti}
+            </div>
+            {perfOverlay.segments && (
+              <div className="text-slate-400">
+                segs:{' '}
+                {perfOverlay.segments
+                  .map((s) => `#${s.index}[${s.startFrame}-${s.endFrame}]:${(s.elapsedMs / 1000).toFixed(1)}s`)
+                  .join(' | ')}
+              </div>
+            )}
+            {perfCopyState === 'failed' && (
+              <textarea
+                readOnly
+                rows={3}
+                value={JSON.stringify(perfOverlay)}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950/90 p-1.5 text-[10px] text-slate-200 select-all"
+              />
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
