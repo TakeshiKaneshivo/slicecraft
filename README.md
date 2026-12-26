@@ -2,6 +2,8 @@
 
 一刀切出像素画 — Turn any photo into a satisfying 3D ASMR slicing pixel-art animation, rendered and exported 100% locally in your browser.
 
+**Live Demo**: [https://slicecraft.pages.dev](https://slicecraft.pages.dev)
+
 ## Features
 
 - **Real-time 3D Slicing Engine**: Built with Three.js custom shaders, dual-hand & chef-knife animation, 90° board turn, and progressive pixelation.
