@@ -23,94 +23,128 @@ uniform sampler2D uLeftHandShadowMap;
 uniform float uUseLeftHandShadow;
 uniform vec4 uLeftHandBounds; // (xMin, xMax, zMin, zMax) in left-hand local space
 
+uniform float uTemporalShadow;
+uniform vec3 uKnifePosA;
+uniform vec2 uKnifeRotCSA;
+uniform vec3 uKnifePosB;
+uniform vec2 uKnifeRotCSB;
+uniform vec3 uLeftHandPosA;
+uniform vec2 uLeftHandRotCSA;
+uniform vec3 uLeftHandPosB;
+uniform vec2 uLeftHandRotCSB;
+
+float evalRightHandShadow(vec3 worldPos, vec3 kPos, vec2 kRotCS) {
+  float bladeMidY = kPos.y + 0.14;
+  float dy = bladeMidY - worldPos.y;
+  if (dy <= -0.02) return 1.0;
+
+  float tRay = max(0.0, dy) / max(0.2, uLightDir.y);
+  vec2 hitXZ = worldPos.xz + uLightDir.xz * tRay;
+
+  vec2 d = hitXZ - kPos.xz;
+  float c = kRotCS.x;
+  float s = kRotCS.y;
+  float lx = d.x * c - d.y * s;
+  float lz = d.x * s + d.y * c;
+
+  if (uUseHandShadow > 0.5) {
+    // Apply exact inverse wrist & sleeve bend before sampling shadow silhouette!
+    float invSpanX = 1.0 / max(0.001, uHandBounds.y - uHandBounds.x);
+    float invSpanZ = 1.0 / max(0.001, uHandBounds.w - uHandBounds.z);
+    float rawV = (lz - uHandBounds.z) * invSpanZ;
+    float rawU = (lx - uHandBounds.x) * invSpanX;
+    // Wide pre-bend guard accommodates peak wristBend + forearmLag (~34 deg) without clipping sleeve shadow
+    if (rawU > -0.45 && rawU < 1.45 && rawV > -0.20 && rawV < 1.20) {
+      float pastHandle = smoothstep(0.65, 0.72, rawV);
+      float rightOfHandle = smoothstep(0.52, 0.57, rawU);
+      float wMask = smoothstep(0.54, 0.68, rawV) * max(pastHandle, rightOfHandle);
+      float sMask = smoothstep(0.66, 0.94, rawV);
+      float bendAng = uWristBend * wMask + uForearmLag * sMask;
+      if (abs(bendAng) > 0.0004) {
+        vec2 pivot = vec2(0.54, 3.71);
+        vec2 rel = vec2(lx, lz) - pivot;
+        float ca = cos(bendAng);
+        float sa = sin(bendAng);
+        lx = pivot.x + rel.x * ca - rel.y * sa;
+        lz = pivot.y + rel.x * sa + rel.y * ca;
+      }
+
+      vec2 uv = vec2((lx - uHandBounds.x) * invSpanX, (lz - uHandBounds.z) * invSpanZ);
+      // 0.025 UV deadzone outside edgeFade [-0.015, 1.015] prevents 2x2 quad mip derivative seams on all GPUs
+      if (uv.x > -0.04 && uv.x < 1.04 && uv.y > -0.04 && uv.y < 1.04) {
+        // 1-tap hardware trilinear mipmap penumbra widens physically as hand lifts above board
+        float lodBias = clamp(0.45 + tRay * 1.45, 0.0, 3.2);
+        float mask = texture2D(uHandShadowMap, clamp(uv, 0.0, 1.0), lodBias).r;
+        float edgeFade = smoothstep(-0.015, 0.015, uv.x) * (1.0 - smoothstep(0.985, 1.015, uv.x))
+                       * smoothstep(-0.015, 0.015, uv.y) * (1.0 - smoothstep(0.985, 1.015, uv.y));
+        float darkness = mix(0.56, 0.28, clamp(tRay * 0.58, 0.0, 1.0));
+        return 1.0 - mask * edgeFade * darkness * uKnifeVisible;
+      }
+    }
+    return 1.0;
+  }
+
+  float halfWidth = lz > 1.15 ? 0.085 : mix(0.022, 0.045, smoothstep(-2.6, 1.15, lz));
+  float clampedZ = clamp(lz, -2.6, 4.0);
+  float distToCenter = length(vec2(max(0.0, abs(lx) - halfWidth), lz - clampedZ));
+  float penumbra = 0.024 + 0.145 * tRay;
+  float shadowMask = 1.0 - smoothstep(0.0, penumbra, distToCenter);
+  float darkness = mix(0.58, 0.34, clamp(tRay * 0.72, 0.0, 1.0));
+  return 1.0 - shadowMask * darkness * uKnifeVisible;
+}
+
+float evalLeftHandShadow(vec3 worldPos, vec3 lPos, vec2 lRotCS) {
+  float lMidY = lPos.y + 0.14;
+  float ldy = lMidY - worldPos.y;
+  if (ldy <= -0.02) return 1.0;
+
+  float ltRay = max(0.0, ldy) / max(0.2, uLightDir.y);
+  vec2 lHit = worldPos.xz + uLightDir.xz * ltRay;
+  vec2 ld = lHit - lPos.xz;
+  float lc = lRotCS.x;
+  float ls = lRotCS.y;
+  float llx = ld.x * lc - ld.y * ls;
+  float llz = ld.x * ls + ld.y * lc;
+
+  vec2 luv = vec2(
+    (llx - uLeftHandBounds.x) / max(0.001, uLeftHandBounds.y - uLeftHandBounds.x),
+    (llz - uLeftHandBounds.z) / max(0.001, uLeftHandBounds.w - uLeftHandBounds.z)
+  );
+  if (luv.x > -0.04 && luv.x < 1.04 && luv.y > -0.04 && luv.y < 1.04) {
+    float lBias = clamp(0.55 + ltRay * 1.35, 0.0, 3.0);
+    float lMask = texture2D(uLeftHandShadowMap, clamp(luv, 0.0, 1.0), lBias).r;
+    float lEdge = smoothstep(-0.015, 0.015, luv.x) * (1.0 - smoothstep(0.985, 1.015, luv.x))
+                * smoothstep(-0.015, 0.015, luv.y) * (1.0 - smoothstep(0.985, 1.015, luv.y));
+    float lDark = mix(0.48, 0.24, clamp(ltRay * 0.58, 0.0, 1.0));
+    return 1.0 - lMask * lEdge * lDark * uLeftHandVisible;
+  }
+  return 1.0;
+}
+
 float computeKnifeShadow(vec3 worldPos) {
   float totalVis = 1.0;
 
   // --- 1. Right Hand + Japanese Chef Knife Shadow (synced with GPU wrist/sleeve bend!) ---
   if (uKnifeVisible >= 0.01) {
-    float bladeMidY = uKnifePos.y + 0.14;
-    float dy = bladeMidY - worldPos.y;
-    if (dy > -0.02) {
-      float tRay = max(0.0, dy) / max(0.2, uLightDir.y);
-      vec2 hitXZ = worldPos.xz + uLightDir.xz * tRay;
-
-      vec2 d = hitXZ - uKnifePos.xz;
-      float c = uKnifeRotCS.x;
-      float s = uKnifeRotCS.y;
-      float lx = d.x * c - d.y * s;
-      float lz = d.x * s + d.y * c;
-
-      if (uUseHandShadow > 0.5) {
-        // Apply exact inverse wrist & sleeve bend before sampling shadow silhouette!
-        float invSpanX = 1.0 / max(0.001, uHandBounds.y - uHandBounds.x);
-        float invSpanZ = 1.0 / max(0.001, uHandBounds.w - uHandBounds.z);
-        float rawV = (lz - uHandBounds.z) * invSpanZ;
-        float rawU = (lx - uHandBounds.x) * invSpanX;
-        // Wide pre-bend guard accommodates peak wristBend + forearmLag (~34 deg) without clipping sleeve shadow
-        if (rawU > -0.45 && rawU < 1.45 && rawV > -0.20 && rawV < 1.20) {
-          float pastHandle = smoothstep(0.65, 0.72, rawV);
-          float rightOfHandle = smoothstep(0.52, 0.57, rawU);
-          float wMask = smoothstep(0.54, 0.68, rawV) * max(pastHandle, rightOfHandle);
-          float sMask = smoothstep(0.66, 0.94, rawV);
-          float bendAng = uWristBend * wMask + uForearmLag * sMask;
-          if (abs(bendAng) > 0.0004) {
-            vec2 pivot = vec2(0.54, 3.71);
-            vec2 rel = vec2(lx, lz) - pivot;
-            float ca = cos(bendAng);
-            float sa = sin(bendAng);
-            lx = pivot.x + rel.x * ca - rel.y * sa;
-            lz = pivot.y + rel.x * sa + rel.y * ca;
-          }
-
-          vec2 uv = vec2((lx - uHandBounds.x) * invSpanX, (lz - uHandBounds.z) * invSpanZ);
-          // 0.025 UV deadzone outside edgeFade [-0.015, 1.015] prevents 2x2 quad mip derivative seams on all GPUs
-          if (uv.x > -0.04 && uv.x < 1.04 && uv.y > -0.04 && uv.y < 1.04) {
-            // 1-tap hardware trilinear mipmap penumbra widens physically as hand lifts above board
-            float lodBias = clamp(0.45 + tRay * 1.45, 0.0, 3.2);
-            float mask = texture2D(uHandShadowMap, clamp(uv, 0.0, 1.0), lodBias).r;
-            float edgeFade = smoothstep(-0.015, 0.015, uv.x) * (1.0 - smoothstep(0.985, 1.015, uv.x))
-                           * smoothstep(-0.015, 0.015, uv.y) * (1.0 - smoothstep(0.985, 1.015, uv.y));
-            float darkness = mix(0.56, 0.28, clamp(tRay * 0.58, 0.0, 1.0));
-            totalVis *= 1.0 - mask * edgeFade * darkness * uKnifeVisible;
-          }
-        }
-      } else {
-        float halfWidth = lz > 1.15 ? 0.085 : mix(0.022, 0.045, smoothstep(-2.6, 1.15, lz));
-        float clampedZ = clamp(lz, -2.6, 4.0);
-        float distToCenter = length(vec2(max(0.0, abs(lx) - halfWidth), lz - clampedZ));
-        float penumbra = 0.024 + 0.145 * tRay;
-        float shadowMask = 1.0 - smoothstep(0.0, penumbra, distToCenter);
-        float darkness = mix(0.58, 0.34, clamp(tRay * 0.72, 0.0, 1.0));
-        totalVis *= 1.0 - shadowMask * darkness * uKnifeVisible;
-      }
+    if (uTemporalShadow > 0.5) {
+      float vA = evalRightHandShadow(worldPos, uKnifePosA, uKnifeRotCSA);
+      float vM = evalRightHandShadow(worldPos, uKnifePos, uKnifeRotCS);
+      float vB = evalRightHandShadow(worldPos, uKnifePosB, uKnifeRotCSB);
+      totalVis *= (0.25 * vA + 0.50 * vM + 0.25 * vB);
+    } else {
+      totalVis *= evalRightHandShadow(worldPos, uKnifePos, uKnifeRotCS);
     }
   }
 
   // --- 2. Left Stabilizing Hand Shadow ---
   if (uLeftHandVisible >= 0.01 && uUseLeftHandShadow > 0.5) {
-    float lMidY = uLeftHandPos.y + 0.14;
-    float ldy = lMidY - worldPos.y;
-    if (ldy > -0.02) {
-      float ltRay = max(0.0, ldy) / max(0.2, uLightDir.y);
-      vec2 lHit = worldPos.xz + uLightDir.xz * ltRay;
-      vec2 ld = lHit - uLeftHandPos.xz;
-      float lc = uLeftHandRotCS.x;
-      float ls = uLeftHandRotCS.y;
-      float llx = ld.x * lc - ld.y * ls;
-      float llz = ld.x * ls + ld.y * lc;
-
-      vec2 luv = vec2(
-        (llx - uLeftHandBounds.x) / max(0.001, uLeftHandBounds.y - uLeftHandBounds.x),
-        (llz - uLeftHandBounds.z) / max(0.001, uLeftHandBounds.w - uLeftHandBounds.z)
-      );
-      if (luv.x > -0.04 && luv.x < 1.04 && luv.y > -0.04 && luv.y < 1.04) {
-        float lBias = clamp(0.55 + ltRay * 1.35, 0.0, 3.0);
-        float lMask = texture2D(uLeftHandShadowMap, clamp(luv, 0.0, 1.0), lBias).r;
-        float lEdge = smoothstep(-0.015, 0.015, luv.x) * (1.0 - smoothstep(0.985, 1.015, luv.x))
-                    * smoothstep(-0.015, 0.015, luv.y) * (1.0 - smoothstep(0.985, 1.015, luv.y));
-        float lDark = mix(0.48, 0.24, clamp(ltRay * 0.58, 0.0, 1.0));
-        totalVis *= 1.0 - lMask * lEdge * lDark * uLeftHandVisible;
-      }
+    if (uTemporalShadow > 0.5) {
+      float lA = evalLeftHandShadow(worldPos, uLeftHandPosA, uLeftHandRotCSA);
+      float lM = evalLeftHandShadow(worldPos, uLeftHandPos, uLeftHandRotCS);
+      float lB = evalLeftHandShadow(worldPos, uLeftHandPosB, uLeftHandRotCSB);
+      totalVis *= (0.25 * lA + 0.50 * lM + 0.25 * lB);
+    } else {
+      totalVis *= evalLeftHandShadow(worldPos, uLeftHandPos, uLeftHandRotCS);
     }
   }
 
@@ -491,15 +525,16 @@ float tentInteriorSeam1D(float uGrid, float count, float wGrid, float p) {
 float binTentInteriorSeam1D(float uGrid, float count, float wGrid, float pxGrid) {
   if (count < 1.5) return 0.0;
   float cellPx = 1.0 / max(pxGrid, 1e-5);
+  // Smoothly converge AC ripple toward exact interior DC mean wGrid below ~3.6 px/cell
+  // so 720p/9:16 exports and non-1:1 scaled video playback remain 100% moire-free.
+  float interiorEnv = smoothstep(0.0, pxGrid * 1.6, uGrid) * smoothstep(0.0, pxGrid * 1.6, count - uGrid);
+  float acKeep = smoothstep(1.9, 3.6, cellPx);
+  if (acKeep <= 0.001) return wGrid * interiorEnv;
   float p = pxGrid * 1.35;
   float h = pxGrid * 0.50;
   float cov = 0.25 * tentInteriorSeam1D(uGrid - h, count, wGrid, p)
             + 0.50 * tentInteriorSeam1D(uGrid,     count, wGrid, p)
             + 0.25 * tentInteriorSeam1D(uGrid + h, count, wGrid, p);
-  // Smoothly converge AC ripple toward exact interior DC mean wGrid below ~3.6 px/cell
-  // so 720p/9:16 exports and non-1:1 scaled video playback remain 100% moire-free.
-  float interiorEnv = smoothstep(0.0, pxGrid * 1.6, uGrid) * smoothstep(0.0, pxGrid * 1.6, count - uGrid);
-  float acKeep = smoothstep(1.9, 3.6, cellPx);
   return mix(wGrid * interiorEnv, cov, acKeep);
 }
 
@@ -942,28 +977,44 @@ void main() {
   if (uHasMatDetailMap > 0.5) {
     float tScale = uMatDetailParams.x * mix(1.0, 1.40, densityFactor);
     float ts = max(0.0038, pxSize * tScale * 1.15);
-
     vec2 contUv = uv * tScale;
-    vec3 rawCenter = texture2D(uMatDetailMap, contUv).rgb;
-    float contH = rawCenter.r - 0.5;
-    vec2 rawGrad = vec2(
-      sampleMacroDetail(contUv + vec2(ts, 0.0)) - contH,
-      sampleMacroDetail(contUv + vec2(0.0, ts)) - contH
-    ) * 2.0;
+    float tileRandFade = smoothstep(13.0, 22.0, minCellPx);
 
+    vec3 rawCenter = vec3(0.5);
+    vec2 rawGrad = vec2(0.0);
     #if MATERIAL_STYLE == 1
-      vec3 cS1 = texture2D(uMatDetailMap, contUv * 1.45 - localVxz * 0.095).rgb;
-      vec3 cS2 = texture2D(uMatDetailMap, contUv.yx * 2.25 - localVxz * 0.175 + vec2(0.37, 0.21)).rgb;
-      float cBubSpec = clamp(cS1.g * 1.15 + cS2.g * 0.72, 0.0, 1.4);
-      float cBubRim  = clamp(cS1.b * 0.95 + cS2.b * 0.58, 0.0, 1.1);
+      float cBubSpec = 0.0;
+      float cBubRim = 0.0;
     #elif MATERIAL_STYLE == 3
-      float cSubCrackle = texture2D(uMatDetailMap, contUv - localVxz * 0.026).g;
+      float cSubCrackle = 0.0;
     #elif MATERIAL_STYLE == 7
-      float cJadeShallow = texture2D(uMatDetailMap, contUv * 1.05 - localVxz * 0.048).g - 0.5;
-      float cJadeDeep    = texture2D(uMatDetailMap, contUv * 1.35 - localVxz * 0.115 + vec2(0.23, 0.41)).b - 0.5;
+      float cJadeShallow = 0.0;
+      float cJadeDeep = 0.0;
     #endif
 
-    float tileRandFade = smoothstep(13.0, 22.0, minCellPx);
+    // Skip continuous UV taps completely on coarse/medium grids (tileRandFade >= 0.998)
+    // where tile-randomized sampling overrides 100% of contUv (saves 3-5 anisotropic taps/px!)
+    if (tileRandFade < 0.998) {
+      rawCenter = texture2D(uMatDetailMap, contUv).rgb;
+      float contH = rawCenter.r - 0.5;
+      rawGrad = vec2(
+        sampleMacroDetail(contUv + vec2(ts, 0.0)) - contH,
+        sampleMacroDetail(contUv + vec2(0.0, ts)) - contH
+      ) * 2.0;
+
+      #if MATERIAL_STYLE == 1
+        vec3 cS1 = texture2D(uMatDetailMap, contUv * 1.45 - localVxz * 0.095).rgb;
+        vec3 cS2 = texture2D(uMatDetailMap, contUv.yx * 2.25 - localVxz * 0.175 + vec2(0.37, 0.21)).rgb;
+        cBubSpec = clamp(cS1.g * 1.15 + cS2.g * 0.72, 0.0, 1.4);
+        cBubRim  = clamp(cS1.b * 0.95 + cS2.b * 0.58, 0.0, 1.1);
+      #elif MATERIAL_STYLE == 3
+        cSubCrackle = texture2D(uMatDetailMap, contUv - localVxz * 0.026).g;
+      #elif MATERIAL_STYLE == 7
+        cJadeShallow = texture2D(uMatDetailMap, contUv * 1.05 - localVxz * 0.048).g - 0.5;
+        cJadeDeep    = texture2D(uMatDetailMap, contUv * 1.35 - localVxz * 0.115 + vec2(0.23, 0.41)).b - 0.5;
+      #endif
+    }
+
     if (tileRandFade > 0.002) {
       vec2 tileUv = contUv + vec2(h1, h2) * 0.63;
       bool swapped = (uMatDetailParams.w < 0.5 && hRot > 0.5);
@@ -979,20 +1030,36 @@ void main() {
       if (swapped) {
         tileGrad = tileGrad.yx;
       }
-      rawCenter = mix(rawCenter, tileCenter, tileRandFade);
-      rawGrad = mix(rawGrad, tileGrad, tileRandFade);
 
-      #if MATERIAL_STYLE == 1
-        vec3 tS1 = texture2D(uMatDetailMap, tileUv * 1.45 - localVxz * 0.095).rgb;
-        vec3 tS2 = texture2D(uMatDetailMap, tileUv.yx * 2.25 - localVxz * 0.175 + vec2(0.37, 0.21)).rgb;
-        cBubSpec = mix(cBubSpec, clamp(tS1.g * 1.15 + tS2.g * 0.72, 0.0, 1.4), tileRandFade);
-        cBubRim  = mix(cBubRim,  clamp(tS1.b * 0.95 + tS2.b * 0.58, 0.0, 1.1), tileRandFade);
-      #elif MATERIAL_STYLE == 3
-        cSubCrackle = mix(cSubCrackle, texture2D(uMatDetailMap, tileUv - localVxz * 0.026).g, tileRandFade);
-      #elif MATERIAL_STYLE == 7
-        cJadeShallow = mix(cJadeShallow, texture2D(uMatDetailMap, tileUv * 1.05 - localVxz * 0.048).g - 0.5, tileRandFade);
-        cJadeDeep    = mix(cJadeDeep,    texture2D(uMatDetailMap, tileUv * 1.35 - localVxz * 0.115 + vec2(0.23, 0.41)).b - 0.5, tileRandFade);
-      #endif
+      if (tileRandFade >= 0.998) {
+        rawCenter = tileCenter;
+        rawGrad = tileGrad;
+        #if MATERIAL_STYLE == 1
+          vec3 tS1 = texture2D(uMatDetailMap, tileUv * 1.45 - localVxz * 0.095).rgb;
+          vec3 tS2 = texture2D(uMatDetailMap, tileUv.yx * 2.25 - localVxz * 0.175 + vec2(0.37, 0.21)).rgb;
+          cBubSpec = clamp(tS1.g * 1.15 + tS2.g * 0.72, 0.0, 1.4);
+          cBubRim  = clamp(tS1.b * 0.95 + tS2.b * 0.58, 0.0, 1.1);
+        #elif MATERIAL_STYLE == 3
+          cSubCrackle = texture2D(uMatDetailMap, tileUv - localVxz * 0.026).g;
+        #elif MATERIAL_STYLE == 7
+          cJadeShallow = texture2D(uMatDetailMap, tileUv * 1.05 - localVxz * 0.048).g - 0.5;
+          cJadeDeep    = texture2D(uMatDetailMap, tileUv * 1.35 - localVxz * 0.115 + vec2(0.23, 0.41)).b - 0.5;
+        #endif
+      } else {
+        rawCenter = mix(rawCenter, tileCenter, tileRandFade);
+        rawGrad = mix(rawGrad, tileGrad, tileRandFade);
+        #if MATERIAL_STYLE == 1
+          vec3 tS1 = texture2D(uMatDetailMap, tileUv * 1.45 - localVxz * 0.095).rgb;
+          vec3 tS2 = texture2D(uMatDetailMap, tileUv.yx * 2.25 - localVxz * 0.175 + vec2(0.37, 0.21)).rgb;
+          cBubSpec = mix(cBubSpec, clamp(tS1.g * 1.15 + tS2.g * 0.72, 0.0, 1.4), tileRandFade);
+          cBubRim  = mix(cBubRim,  clamp(tS1.b * 0.95 + tS2.b * 0.58, 0.0, 1.1), tileRandFade);
+        #elif MATERIAL_STYLE == 3
+          cSubCrackle = mix(cSubCrackle, texture2D(uMatDetailMap, tileUv - localVxz * 0.026).g, tileRandFade);
+        #elif MATERIAL_STYLE == 7
+          cJadeShallow = mix(cJadeShallow, texture2D(uMatDetailMap, tileUv * 1.05 - localVxz * 0.048).g - 0.5, tileRandFade);
+          cJadeDeep    = mix(cJadeDeep,    texture2D(uMatDetailMap, tileUv * 1.35 - localVxz * 0.115 + vec2(0.23, 0.41)).b - 0.5, tileRandFade);
+        #endif
+      }
     }
 
     macroH = rawCenter.r - 0.5;
@@ -1695,6 +1762,15 @@ export interface SlabUniforms {
   uLeftHandShadowMap: THREE.IUniform<THREE.Texture>;
   uUseLeftHandShadow: THREE.IUniform<number>;
   uLeftHandBounds: THREE.IUniform<THREE.Vector4>;
+  uTemporalShadow: THREE.IUniform<number>;
+  uKnifePosA: THREE.IUniform<THREE.Vector3>;
+  uKnifeRotCSA: THREE.IUniform<THREE.Vector2>;
+  uKnifePosB: THREE.IUniform<THREE.Vector3>;
+  uKnifeRotCSB: THREE.IUniform<THREE.Vector2>;
+  uLeftHandPosA: THREE.IUniform<THREE.Vector3>;
+  uLeftHandRotCSA: THREE.IUniform<THREE.Vector2>;
+  uLeftHandPosB: THREE.IUniform<THREE.Vector3>;
+  uLeftHandRotCSB: THREE.IUniform<THREE.Vector2>;
   uMatDetailMap: THREE.IUniform<THREE.Texture>;
   uHasMatDetailMap: THREE.IUniform<number>;
   uMatDetailParams: THREE.IUniform<THREE.Vector4>;
@@ -1742,6 +1818,15 @@ export function createSharedSlabUniforms(
     uLeftHandShadowMap: { value: handShadowPlaceholder },
     uUseLeftHandShadow: { value: 0 },
     uLeftHandBounds: { value: leftHandBounds },
+    uTemporalShadow: { value: 0 },
+    uKnifePosA: { value: new THREE.Vector3(0, 1, 0) },
+    uKnifeRotCSA: { value: new THREE.Vector2(1, 0) },
+    uKnifePosB: { value: new THREE.Vector3(0, 1, 0) },
+    uKnifeRotCSB: { value: new THREE.Vector2(1, 0) },
+    uLeftHandPosA: { value: new THREE.Vector3(-4, 0.3, 1) },
+    uLeftHandRotCSA: { value: new THREE.Vector2(Math.cos(-0.5), Math.sin(-0.5)) },
+    uLeftHandPosB: { value: new THREE.Vector3(-4, 0.3, 1) },
+    uLeftHandRotCSB: { value: new THREE.Vector2(Math.cos(-0.5), Math.sin(-0.5)) },
     uMatDetailMap: { value: matDetailPlaceholder },
     uHasMatDetailMap: { value: 0 },
     uMatDetailParams: { value: new THREE.Vector4(1.85, 1.95, 0.24, 0) },

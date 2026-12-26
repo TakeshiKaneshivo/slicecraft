@@ -20,6 +20,8 @@ import {
   encodeMinimalSilentAudio,
   formatEncoderLabel,
   getExportDimensions,
+  getExportRuntimeHints,
+  getRecommendedEncoderHighWater,
   waitForEncoderDrain,
   type ProbedVideoConfig,
 } from './webCodecsCore';
@@ -86,11 +88,15 @@ let audioPayloadPromise: Promise<WorkerAudioPayload> | null = null;
 
 function closePreloadedBitmaps(assets: PreloadedSceneAssets): void {
   assets.tableBitmap?.close();
-  assets.handColorBitmap?.close();
   assets.handShadowBitmap?.close();
-  assets.leftHandColorBitmap?.close();
   assets.leftHandShadowBitmap?.close();
   assets.matDetailBitmap?.close();
+  assets.tableBitmap = null;
+  assets.handColorData = null;
+  assets.handShadowBitmap = null;
+  assets.leftHandColorData = null;
+  assets.leftHandShadowBitmap = null;
+  assets.matDetailBitmap = null;
 }
 
 async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
@@ -100,15 +106,21 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
   const fps = exportConfig.fps;
   const totalFrames = Math.max(1, Math.round(schedule.duration * fps));
   const startWallMs = performance.now();
+  const { isMobileDevice } = getExportRuntimeHints();
 
   let sceneRenderer: SliceSceneRenderer | null = null;
   let pyramid: ReturnType<typeof buildImagePyramidFromRgba> | null = null;
   let encoder: VideoEncoder | null = null;
   let audioEncoder: AudioEncoder | null = null;
+  let offscreen: OffscreenCanvas | null = null;
+  let onContextLost: ((ev: Event) => void) | null = null;
   const fastYield = createFastYield();
   let enteredFrameLoop = false;
   let postCancelledAfterCleanup = false;
+  const localAbort = new AbortController();
   const cancelSignal = cancelController?.signal;
+  const onParentAbort = () => localAbort.abort();
+  cancelSignal?.addEventListener('abort', onParentAbort, { once: true });
 
   try {
     if (typeof OffscreenCanvas === 'undefined' || typeof VideoEncoder === 'undefined') {
@@ -126,7 +138,17 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
     const willMuxAudio = Boolean(audioConfig);
     const encoderLabel = formatEncoderLabel(encoderConfig.codec, isHardware, willMuxAudio, true);
 
-    const offscreen = new OffscreenCanvas(width, height);
+    offscreen = new OffscreenCanvas(width, height);
+    let encodeError: Error | null = null;
+    onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      encodeError = new Error('WebGL context lost during export (keep app in foreground)');
+      localAbort.abort();
+    };
+    if (typeof offscreen.addEventListener === 'function') {
+      offscreen.addEventListener('webglcontextlost', onContextLost);
+    }
+
     pyramid = buildImagePyramidFromRgba(sourceRgba, schedule.maxGrid);
     sceneRenderer = new SliceSceneRenderer(
       offscreen,
@@ -143,8 +165,12 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       {
         preserveDrawingBuffer: false,
         preloadedAssets,
+        maxAnisotropyCap: isMobileDevice ? 2 : 4,
+        enableMsaa: false,
       },
     );
+    // Textures were synchronously uploaded via initTexture() in applyPreloadedAssets -> release ~25MB RAM now!
+    closePreloadedBitmaps(preloadedAssets);
     sceneRenderer.resize(width, height, exportConfig.aspectRatio);
 
     const target = new ArrayBufferTarget();
@@ -167,13 +193,13 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       firstTimestampBehavior: 'offset',
     });
 
-    let encodeError: Error | null = null;
     encoder = new VideoEncoder({
       output: (chunk, meta) => {
         muxer.addVideoChunk(chunk, meta);
       },
       error: (err) => {
         encodeError = err instanceof Error ? err : new Error(String(err));
+        localAbort.abort();
       },
     });
     encoder.configure(encoderConfig);
@@ -184,20 +210,45 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         output: createBoundedAudioMuxCallback(muxer, maxDurationUs, audioConfig.sampleRate),
         error: (err) => {
           encodeError = err instanceof Error ? err : new Error(String(err));
+          localAbort.abort();
         },
       });
       audioEncoder.configure(audioConfig);
     }
 
+    // Overlap AAC audio encoding with GPU video rendering the moment offline PCM arrives
+    const encodeAudioTask: Promise<boolean> =
+      audioEncoder && audioConfig && audioPayloadPromise
+        ? audioPayloadPromise.then(async (audio) => {
+            if (cancelled || localAbort.signal.aborted) {
+              throw new DOMException('Export cancelled', 'AbortError');
+            }
+            if (encodeError) throw encodeError;
+            if (!audio.ch0 || !audio.ch1 || audio.sampleRate <= 0) {
+              await encodeMinimalSilentAudio(audioEncoder!, audioConfig.sampleRate);
+              return false;
+            }
+            await encodeAudioPcmToMuxer({
+              audioEncoder: audioEncoder!,
+              ch0: audio.ch0,
+              ch1: audio.ch1,
+              sampleRate: audio.sampleRate,
+              getEncodeError: () => encodeError,
+              signal: localAbort.signal,
+              isAborted: () => cancelled,
+            });
+            return true;
+          })
+        : Promise.resolve(false);
+    // Prevent unhandledrejection if video loop throws or cancels before awaiting encodeAudioTask
+    encodeAudioTask.catch(() => {});
+
     const keyFrameInterval = fps * 2;
-    // Keep a tight 6-frame in-flight window to minimize GPU/IOSurface memory pressure & flush latency
-    const highWater = width * height > 1_200_000 ? 6 : 8;
+    const highWater = getRecommendedEncoderHighWater(width, height, isMobileDevice);
 
     let lastReportWall = performance.now();
     let lastReportFrame = 0;
     let smoothedFps = 0;
-
-    enteredFrameLoop = true;
 
     for (let i = 0; i < totalFrames; i++) {
       if (cancelled) {
@@ -210,7 +261,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
         await waitForEncoderDrain(
           encoder,
           highWater,
-          cancelSignal,
+          localAbort.signal,
           () => cancelled,
           () => encodeError,
         );
@@ -229,9 +280,15 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
 
       encoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });
       frame.close();
+      // Mark frame loop entered only AFTER frame 0 VideoFrame + encode succeeds so mobile
+      // OffscreenCanvas->VideoFrame driver quirks fall back cleanly to main-thread WebCodecs.
+      if (i === 0) {
+        enteredFrameLoop = true;
+      }
 
+      // Report UI progress at ~3 Hz (350ms) to avoid main-thread glass backdrop-filter GPU contention
       const now = performance.now();
-      if (now - lastReportWall >= 100 || i === totalFrames - 1) {
+      if (now - lastReportWall >= 350 || i === totalFrames - 1) {
         const dtSec = Math.max(0.001, (now - lastReportWall) / 1000);
         const instantFps = (i + 1 - lastReportFrame) / dtSec;
         smoothedFps = smoothedFps > 0 ? smoothedFps * 0.6 + instantFps * 0.4 : instantFps;
@@ -281,31 +338,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       },
     });
 
-    // Overlap final VideoEncoder flush with batched AAC audio encoding
-    const encodeAudioTask = async (): Promise<boolean> => {
-      if (!audioEncoder || !audioConfig || !audioPayloadPromise) return false;
-      const audio = await audioPayloadPromise;
-      if (cancelled) {
-        throw new DOMException('Export cancelled', 'AbortError');
-      }
-      if (!audio.ch0 || !audio.ch1 || audio.sampleRate <= 0) {
-        // Keep declared mp4a track structurally valid if offline audio synthesis failed
-        await encodeMinimalSilentAudio(audioEncoder, audioConfig.sampleRate);
-        return false;
-      }
-      await encodeAudioPcmToMuxer({
-        audioEncoder,
-        ch0: audio.ch0,
-        ch1: audio.ch1,
-        sampleRate: audio.sampleRate,
-        getEncodeError: () => encodeError,
-        signal: cancelSignal,
-        isAborted: () => cancelled,
-      });
-      return true;
-    };
-
-    const [, hasAudioEncoded] = await Promise.all([encoder.flush(), encodeAudioTask()]);
+    const [, hasAudioEncoded] = await Promise.all([encoder.flush(), encodeAudioTask]);
     if (cancelled) {
       postCancelledAfterCleanup = true;
       return;
@@ -336,6 +369,7 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       [buffer],
     );
   } catch (err) {
+    localAbort.abort();
     if (cancelled || (err as DOMException)?.name === 'AbortError') {
       postCancelledAfterCleanup = true;
     } else {
@@ -346,6 +380,11 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       });
     }
   } finally {
+    localAbort.abort();
+    cancelSignal?.removeEventListener('abort', onParentAbort);
+    if (offscreen && onContextLost && typeof offscreen.removeEventListener === 'function') {
+      offscreen.removeEventListener('webglcontextlost', onContextLost);
+    }
     fastYield.dispose();
     if (encoder && encoder.state !== 'closed') {
       try {

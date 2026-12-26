@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import {
-  HAND_RIG_CENTER_Z,
+  FULL_HAND_UV_BOUNDS,
   HAND_RIG_LENGTH,
   HAND_RIG_WIDTH,
   HAND_RIG_Z_MIN,
-  LEFT_HAND_CENTER_X,
-  LEFT_HAND_CENTER_Z,
   LEFT_HAND_RIG_LENGTH,
   LEFT_HAND_RIG_WIDTH,
+  LEFT_HAND_X_MIN,
+  LEFT_HAND_Z_MIN,
+  type HandUvBounds,
 } from './handAssets';
 
 const HAND_RIG_VERTEX = /* glsl */ `
@@ -87,6 +88,7 @@ uniform float uLiftHeight;
 uniform float uPitch;
 uniform float uRoll;
 uniform float uFlickFlash;
+uniform float uPremultWeight;
 
 varying vec2 vImgUv;
 varying vec3 vWorldNormal;
@@ -103,44 +105,21 @@ vec3 srgbToLinear(vec3 c) {
 void main() {
   if (uHasHandMap < 0.5) discard;
 
-  // All texture taps use constant UV offsets in 100% uniform control flow (zero 2x2 quad mip-LOD divergence!)
+  // Evaluate screen-space derivative in uniform control flow before early discard
   float pxTexel = length(vec2(dFdx(vImgUv.x), dFdy(vImgUv.x))) * 832.0;
-  vec2 t = vec2(1.0 / 832.0, 1.0 / 1488.0);
 
+  // Single texture tap: 9-tap silhouette smoothing & inward RGB de-fringing are pre-baked at load time!
   vec4 raw = texture2D(uHandMap, vImgUv);
-  vec4 sR  = texture2D(uHandMap, vImgUv + vec2( t.x * 2.2,  0.0));
-  vec4 sL  = texture2D(uHandMap, vImgUv + vec2(-t.x * 2.2,  0.0));
-  vec4 sD  = texture2D(uHandMap, vImgUv + vec2( 0.0,  t.y * 2.2));
-  vec4 sU  = texture2D(uHandMap, vImgUv + vec2( 0.0, -t.y * 2.2));
-  float aDR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.5,  t.y * 1.5)).a;
-  float aDL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.5,  t.y * 1.5)).a;
-  float aUR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.5, -t.y * 1.5)).a;
-  float aUL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.5, -t.y * 1.5)).a;
+  if (raw.a < 0.008) discard;
 
-  // Smooth out 2x2-quantized cutout staircases & warm edge halo on hand/finger silhouette (v > 0.28)
-  // while leaving the narrow 2-texel steel knife blade tip (v < 0.28) 100% razor-sharp!
   float handRegion = smoothstep(0.26, 0.30, vImgUv.y);
-  float aSum = raw.a * 0.22 + (aDR + aDL + aUR + aUL) * 0.115 + (sR.a + sL.a + sD.a + sU.a) * 0.08;
   float aaW = clamp(pxTexel * 0.11, 0.04, 0.12);
-  float smoothA = smoothstep(0.56 - aaW, 0.56 + aaW, aSum);
+  float smoothA = smoothstep(0.56 - aaW, 0.56 + aaW, raw.a);
   float alpha = mix(raw.a, smoothA, handRegion);
 
   if (alpha < 0.015) discard;
 
-  // Pure-ALU inward de-fringe from already-sampled solid interior cardinal taps (no divergent texture reads!)
   vec3 rawRgb = raw.rgb;
-  if (handRegion > 0.01 && aSum < 0.98) {
-    float wL = step(0.95, sL.a) * max(0.0, sL.a - sR.a);
-    float wR = step(0.95, sR.a) * max(0.0, sR.a - sL.a);
-    float wU = step(0.95, sU.a) * max(0.0, sU.a - sD.a);
-    float wD = step(0.95, sD.a) * max(0.0, sD.a - sU.a);
-    float wTot = wL + wR + wU + wD;
-    if (wTot > 0.05) {
-      vec3 inwardRgb = (sL.rgb * wL + sR.rgb * wR + sU.rgb * wU + sD.rgb * wD) / wTot;
-      rawRgb = mix(rawRgb, inwardRgb, smoothstep(0.98, 0.65, aSum) * handRegion);
-    }
-  }
-
   vec3 col = srgbToLinear(rawRgb);
 
   // Subtle dynamic 3D studio shading response as hand lifts, rocks, or tilts
@@ -170,7 +149,13 @@ void main() {
   float flickGlint = sweptGlint * (0.28 + 1.05 * clamp(uFlickFlash, 0.0, 1.0));
   col += vec3(1.0, 0.98, 0.94) * (baseGlint + flickGlint) * bladeBand;
 
-  gl_FragColor = vec4(max(col, vec3(0.0)), alpha);
+  vec3 outCol = max(col, vec3(0.0));
+  if (uPremultWeight > 0.0) {
+    float wa = alpha * uPremultWeight;
+    gl_FragColor = vec4(outCol * wa, wa);
+  } else {
+    gl_FragColor = vec4(outCol, alpha);
+  }
 }
 `;
 
@@ -226,6 +211,7 @@ uniform float uHasHandMap;
 uniform vec3 uLightDir;
 uniform float uLiftHeight;
 uniform float uOpacity;
+uniform float uPremultWeight;
 
 varying vec2 vImgUv;
 varying vec3 vWorldNormal;
@@ -241,39 +227,19 @@ vec3 srgbToLinear(vec3 c) {
 void main() {
   if (uHasHandMap < 0.5 || uOpacity < 0.005) discard;
 
-  // All texture taps use constant UV offsets in 100% uniform control flow (zero 2x2 quad mip-LOD divergence!)
+  // Evaluate screen-space derivative in uniform control flow before early discard
   float pxTexel = length(vec2(dFdx(vImgUv.x), dFdy(vImgUv.x))) * 640.0;
-  vec2 t = vec2(1.0 / 640.0, 1.0 / 1144.0);
 
+  // Single texture tap: 9-tap silhouette smoothing & inward RGB de-fringing are pre-baked at load time!
   vec4 raw = texture2D(uHandMap, vImgUv);
-  vec4 sR  = texture2D(uHandMap, vImgUv + vec2( t.x * 1.8,  0.0));
-  vec4 sL  = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.8,  0.0));
-  vec4 sD  = texture2D(uHandMap, vImgUv + vec2( 0.0,  t.y * 1.8));
-  vec4 sU  = texture2D(uHandMap, vImgUv + vec2( 0.0, -t.y * 1.8));
-  float aDR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.2,  t.y * 1.2)).a;
-  float aDL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.2,  t.y * 1.2)).a;
-  float aUR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.2, -t.y * 1.2)).a;
-  float aUL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.2, -t.y * 1.2)).a;
+  if (raw.a < 0.008) discard;
 
-  float aSum = raw.a * 0.24 + (aDR + aDL + aUR + aUL) * 0.105 + (sR.a + sL.a + sD.a + sU.a) * 0.085;
   float aaW = clamp(pxTexel * 0.11, 0.04, 0.12);
-  float alpha = smoothstep(0.54 - aaW, 0.54 + aaW, aSum);
+  float alpha = smoothstep(0.54 - aaW, 0.54 + aaW, raw.a);
 
   if (alpha < 0.015) discard;
 
   vec3 rawRgb = raw.rgb;
-  if (aSum < 0.98) {
-    float wL = step(0.95, sL.a) * max(0.0, sL.a - sR.a);
-    float wR = step(0.95, sR.a) * max(0.0, sR.a - sL.a);
-    float wU = step(0.95, sU.a) * max(0.0, sU.a - sD.a);
-    float wD = step(0.95, sD.a) * max(0.0, sD.a - sU.a);
-    float wTot = wL + wR + wU + wD;
-    if (wTot > 0.05) {
-      vec3 inwardRgb = (sL.rgb * wL + sR.rgb * wR + sU.rgb * wU + sD.rgb * wD) / wTot;
-      rawRgb = mix(rawRgb, inwardRgb, smoothstep(0.98, 0.65, aSum));
-    }
-  }
-
   vec3 col = srgbToLinear(rawRgb);
   // Apply warm skin-tone balance ONLY to chromatic bare-skin pixels; keep neutral black nitrile & cuff accurate!
   float maxC = max(rawRgb.r, max(rawRgb.g, rawRgb.b));
@@ -292,14 +258,29 @@ void main() {
   float sheen = pow(max(dot(N, H), 0.0), 32.0);
   col = col * lightMod * (1.0 + 0.12 * sheen) + vec3(1.0, 0.98, 0.96) * pow(max(dot(N, H), 0.0), 56.0) * 0.004;
 
-  gl_FragColor = vec4(max(col, vec3(0.0)), alpha * uOpacity);
+  vec3 outCol = max(col, vec3(0.0));
+  float outA = alpha * uOpacity;
+  if (uPremultWeight > 0.0) {
+    float wa = outA * uPremultWeight;
+    gl_FragColor = vec4(outCol * wa, wa);
+  } else {
+    gl_FragColor = vec4(outCol, outA);
+  }
 }
 `;
+
+export type HandLocalBounds = readonly [
+  xMin: number,
+  xMax: number,
+  zMin: number,
+  zMax: number,
+];
 
 export interface PhotorealHandRig {
   pivotGroup: THREE.Group;
   offsetGroup: THREE.Group;
   mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
   uniforms: {
     [uniform: string]: THREE.IUniform<unknown>;
     uHandMap: THREE.IUniform<THREE.Texture>;
@@ -313,14 +294,18 @@ export interface PhotorealHandRig {
     uIndexPress: THREE.IUniform<number>;
     uGripTension: THREE.IUniform<number>;
     uFlickFlash: THREE.IUniform<number>;
+    uPremultWeight: THREE.IUniform<number>;
   };
   placeholderTex: THREE.DataTexture;
+  setUvBounds: (bounds: HandUvBounds) => void;
+  getLocalBounds: () => HandLocalBounds;
   dispose: () => void;
 }
 
 export interface HelperLeftHandRig {
   group: THREE.Group;
   mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
   uniforms: {
     [uniform: string]: THREE.IUniform<unknown>;
     uHandMap: THREE.IUniform<THREE.Texture>;
@@ -330,10 +315,18 @@ export interface HelperLeftHandRig {
     uOpacity: THREE.IUniform<number>;
     uPinch: THREE.IUniform<number>;
     uWristBend: THREE.IUniform<number>;
+    uPremultWeight: THREE.IUniform<number>;
   };
   placeholderTex: THREE.DataTexture;
+  setUvBounds: (bounds: HandUvBounds) => void;
+  getLocalBounds: () => HandLocalBounds;
   dispose: () => void;
 }
+
+const RIGHT_SEG_X = 24;
+const RIGHT_SEG_Y = 48;
+const LEFT_SEG_X = 16;
+const LEFT_SEG_Y = 28;
 
 /**
  * Builds a 2.5D GPU-skinned subdivided plane rig for the photorealistic right hand + Japanese chef
@@ -346,33 +339,60 @@ export function createPhotorealHandRig(
   const placeholderTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
   placeholderTex.needsUpdate = true;
 
-  const geom = new THREE.PlaneGeometry(HAND_RIG_WIDTH, HAND_RIG_LENGTH, 24, 48);
+  const geom = new THREE.PlaneGeometry(HAND_RIG_WIDTH, HAND_RIG_LENGTH, RIGHT_SEG_X, RIGHT_SEG_Y);
   geom.rotateX(-Math.PI / 2);
 
-  const pos = geom.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const lx = pos.getX(i);
-    const rawZ = pos.getZ(i);
-    const localZ = rawZ + HAND_RIG_CENTER_Z;
-    const v = (localZ - HAND_RIG_Z_MIN) / HAND_RIG_LENGTH;
+  let localBounds: HandLocalBounds = [
+    -HAND_RIG_WIDTH * 0.5,
+    HAND_RIG_WIDTH * 0.5,
+    HAND_RIG_Z_MIN,
+    HAND_RIG_Z_MIN + HAND_RIG_LENGTH,
+  ];
 
-    const xNorm = lx / (HAND_RIG_WIDTH * 0.5);
-    const archX = Math.max(0, 1.0 - xNorm * xNorm * 2.8);
+  const applyUvBounds = (bounds: HandUvBounds) => {
+    const [uMin, uMax, vMin, vMax] = bounds;
+    const pos = geom.attributes.position as THREE.BufferAttribute;
+    const uvAttr = geom.attributes.uv as THREE.BufferAttribute;
+    let idx = 0;
+    for (let iy = 0; iy <= RIGHT_SEG_Y; iy++) {
+      const v = vMin + (vMax - vMin) * (iy / RIGHT_SEG_Y);
+      const localZ = HAND_RIG_Z_MIN + v * HAND_RIG_LENGTH;
+      const uvY = 1 - v;
+      for (let ix = 0; ix <= RIGHT_SEG_X; ix++) {
+        const u = uMin + (uMax - uMin) * (ix / RIGHT_SEG_X);
+        const lx = (u - 0.5) * HAND_RIG_WIDTH;
+        const xNorm = lx / (HAND_RIG_WIDTH * 0.5);
+        const archX = Math.max(0, 1.0 - xNorm * xNorm * 2.8);
 
-    let elevY = 0.04;
-    if (v < 0.40) {
-      const bt = Math.max(0, (v - 0.06) / 0.34);
-      elevY = 0.03 + 0.13 * bt * archX;
-    } else if (v < 0.72) {
-      const ht = (v - 0.40) / 0.32;
-      elevY = 0.16 + 0.16 * Math.sin(ht * Math.PI) * archX;
-    } else {
-      elevY = 0.18 * archX + 0.04;
+        let elevY = 0.04;
+        if (v < 0.40) {
+          const bt = Math.max(0, (v - 0.06) / 0.34);
+          elevY = 0.03 + 0.13 * bt * archX;
+        } else if (v < 0.72) {
+          const ht = (v - 0.40) / 0.32;
+          elevY = 0.16 + 0.16 * Math.sin(ht * Math.PI) * archX;
+        } else {
+          elevY = 0.18 * archX + 0.04;
+        }
+
+        pos.setXYZ(idx, lx, elevY, localZ);
+        uvAttr.setXY(idx, u, uvY);
+        idx++;
+      }
     }
+    pos.needsUpdate = true;
+    uvAttr.needsUpdate = true;
+    geom.computeVertexNormals();
+    geom.computeBoundingSphere();
+    localBounds = [
+      (uMin - 0.5) * HAND_RIG_WIDTH,
+      (uMax - 0.5) * HAND_RIG_WIDTH,
+      HAND_RIG_Z_MIN + vMin * HAND_RIG_LENGTH,
+      HAND_RIG_Z_MIN + vMax * HAND_RIG_LENGTH,
+    ];
+  };
 
-    pos.setXYZ(i, lx, elevY, localZ);
-  }
-  geom.computeVertexNormals();
+  applyUvBounds(FULL_HAND_UV_BOUNDS);
 
   const uniforms: PhotorealHandRig['uniforms'] = {
     uHandMap: { value: placeholderTex as THREE.Texture },
@@ -386,6 +406,7 @@ export function createPhotorealHandRig(
     uIndexPress: { value: 0 },
     uGripTension: { value: 0 },
     uFlickFlash: { value: 0 },
+    uPremultWeight: { value: 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -413,8 +434,11 @@ export function createPhotorealHandRig(
     pivotGroup,
     offsetGroup,
     mesh,
+    material: mat,
     uniforms,
     placeholderTex,
+    setUvBounds: applyUvBounds,
+    getLocalBounds: () => localBounds,
     dispose: () => {
       geom.dispose();
       mat.dispose();
@@ -433,34 +457,64 @@ export function createHelperHandRig(
   const placeholderTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
   placeholderTex.needsUpdate = true;
 
-  const geom = new THREE.PlaneGeometry(LEFT_HAND_RIG_WIDTH, LEFT_HAND_RIG_LENGTH, 16, 28);
+  const geom = new THREE.PlaneGeometry(
+    LEFT_HAND_RIG_WIDTH,
+    LEFT_HAND_RIG_LENGTH,
+    LEFT_SEG_X,
+    LEFT_SEG_Y,
+  );
   geom.rotateX(-Math.PI / 2);
 
-  const pos = geom.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const rawX = pos.getX(i);
-    const rawZ = pos.getZ(i);
-    const localX = rawX + LEFT_HAND_CENTER_X;
-    const localZ = rawZ + LEFT_HAND_CENTER_Z;
-    const u = rawX / LEFT_HAND_RIG_WIDTH + 0.5;
-    const v = rawZ / LEFT_HAND_RIG_LENGTH + 0.5;
+  let localBounds: HandLocalBounds = [
+    LEFT_HAND_X_MIN,
+    LEFT_HAND_X_MIN + LEFT_HAND_RIG_WIDTH,
+    LEFT_HAND_Z_MIN,
+    LEFT_HAND_Z_MIN + LEFT_HAND_RIG_LENGTH,
+  ];
 
-    const xNorm = (u - 0.47) * 2.2;
-    const archX = Math.max(0, 1.0 - xNorm * xNorm * 1.9);
+  const applyUvBounds = (bounds: HandUvBounds) => {
+    const [uMin, uMax, vMin, vMax] = bounds;
+    const pos = geom.attributes.position as THREE.BufferAttribute;
+    const uvAttr = geom.attributes.uv as THREE.BufferAttribute;
+    let idx = 0;
+    for (let iy = 0; iy <= LEFT_SEG_Y; iy++) {
+      const v = vMin + (vMax - vMin) * (iy / LEFT_SEG_Y);
+      const localZ = LEFT_HAND_Z_MIN + v * LEFT_HAND_RIG_LENGTH;
+      const uvY = 1 - v;
+      for (let ix = 0; ix <= LEFT_SEG_X; ix++) {
+        const u = uMin + (uMax - uMin) * (ix / LEFT_SEG_X);
+        const localX = LEFT_HAND_X_MIN + u * LEFT_HAND_RIG_WIDTH;
+        const xNorm = (u - 0.47) * 2.2;
+        const archX = Math.max(0, 1.0 - xNorm * xNorm * 1.9);
 
-    let elevY = 0.03;
-    if (v >= 0.33 && v < 0.72) {
-      // Curled fingertips touch low (y~0.03), knuckles & hand dorsum arch up to ~0.25
-      const ht = (v - 0.33) / 0.39;
-      elevY = 0.03 + 0.22 * Math.sin(ht * Math.PI) * archX;
-    } else if (v >= 0.72) {
-      // Wrist & dark charcoal sleeve cuff
-      elevY = 0.14 * archX + 0.04;
+        let elevY = 0.03;
+        if (v >= 0.33 && v < 0.72) {
+          // Curled fingertips touch low (y~0.03), knuckles & hand dorsum arch up to ~0.25
+          const ht = (v - 0.33) / 0.39;
+          elevY = 0.03 + 0.22 * Math.sin(ht * Math.PI) * archX;
+        } else if (v >= 0.72) {
+          // Wrist & dark charcoal sleeve cuff
+          elevY = 0.14 * archX + 0.04;
+        }
+
+        pos.setXYZ(idx, localX, elevY, localZ);
+        uvAttr.setXY(idx, u, uvY);
+        idx++;
+      }
     }
+    pos.needsUpdate = true;
+    uvAttr.needsUpdate = true;
+    geom.computeVertexNormals();
+    geom.computeBoundingSphere();
+    localBounds = [
+      LEFT_HAND_X_MIN + uMin * LEFT_HAND_RIG_WIDTH,
+      LEFT_HAND_X_MIN + uMax * LEFT_HAND_RIG_WIDTH,
+      LEFT_HAND_Z_MIN + vMin * LEFT_HAND_RIG_LENGTH,
+      LEFT_HAND_Z_MIN + vMax * LEFT_HAND_RIG_LENGTH,
+    ];
+  };
 
-    pos.setXYZ(i, localX, elevY, localZ);
-  }
-  geom.computeVertexNormals();
+  applyUvBounds(FULL_HAND_UV_BOUNDS);
 
   const uniforms: HelperLeftHandRig['uniforms'] = {
     uHandMap: { value: placeholderTex as THREE.Texture },
@@ -470,6 +524,7 @@ export function createHelperHandRig(
     uOpacity: { value: 1 },
     uPinch: { value: 0 },
     uWristBend: { value: 0 },
+    uPremultWeight: { value: 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -493,8 +548,11 @@ export function createHelperHandRig(
   return {
     group,
     mesh,
+    material: mat,
     uniforms,
     placeholderTex,
+    setUvBounds: applyUvBounds,
+    getLocalBounds: () => localBounds,
     dispose: () => {
       geom.dispose();
       mat.dispose();

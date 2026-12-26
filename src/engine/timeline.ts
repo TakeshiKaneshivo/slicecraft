@@ -68,6 +68,25 @@ export interface EvaluateTimelineOptions {
   humanizeLevel?: HumanizeLevel;
   turnMode?: TurnMode;
   enableLeftHand?: boolean;
+  skipStageLabel?: boolean;
+}
+
+export interface ShutterMotionProbe {
+  boardRotY: number;
+  knifeVisible: boolean;
+  knifeX: number;
+  knifeY: number;
+  knifeZ: number;
+  knifeRotY: number;
+  knifeYawDrift: number;
+  knifePitch: number;
+  knifeDrawOffset: number;
+  leftVisible: boolean;
+  leftX: number;
+  leftY: number;
+  leftZ: number;
+  leftRotY: number;
+  leftOpacity: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -1615,6 +1634,51 @@ function computeRecentImpactPulse(
   return bestPulse;
 }
 
+/**
+ * Lightweight shutter-endpoint probe for export motion-blur sampling and temporal shadow endpoints:
+ * evaluates only board rotation and hand/knife kinematics (skips central-difference forearmLag,
+ * impact camera punch, and stageLabel string allocation).
+ */
+export function evaluateShutterProbe(
+  schedule: TimelineSchedule,
+  rawTime: number,
+  opts: EvaluateTimelineOptions = {},
+): ShutterMotionProbe {
+  const motionStyle: KnifeMotionStyle = opts.motionStyle ?? 'draw-slice';
+  const materialStyle: MaterialStyle = opts.materialStyle ?? 'chocolate';
+  const humanizeLevel: HumanizeLevel = opts.humanizeLevel ?? 'vivid';
+  const turnMode: TurnMode = opts.turnMode ?? 'board-turn';
+  const enableLeftHand: boolean = opts.enableLeftHand ?? true;
+
+  const humanizeGain = getHumanizeGain(humanizeLevel);
+  const stickyAmt = getMaterialStickiness(materialStyle);
+  const t = clamp(rawTime, 0, schedule.duration);
+
+  const raw = evaluateRawMotionAt(schedule.passes, t, motionStyle, turnMode, stickyAmt, humanizeGain);
+  const k = raw.knife;
+  const lh = enableLeftHand
+    ? evaluateLeftHand(raw, t, turnMode, true, humanizeGain)
+    : { x: -4, y: SLAB_HEIGHT + 0.3, z: 1, rotY: -0.5, opacity: 0, visible: false };
+
+  return {
+    boardRotY: raw.boardRotY,
+    knifeVisible: k.visible,
+    knifeX: k.x,
+    knifeY: k.y,
+    knifeZ: k.z,
+    knifeRotY: k.rotY,
+    knifeYawDrift: k.yawDrift,
+    knifePitch: k.pitch,
+    knifeDrawOffset: k.drawOffset,
+    leftVisible: lh.visible && lh.opacity > 0.01,
+    leftX: lh.x,
+    leftY: lh.y,
+    leftZ: lh.z,
+    leftRotY: lh.rotY,
+    leftOpacity: lh.opacity,
+  };
+}
+
 export function evaluateTimeline(
   schedule: TimelineSchedule,
   rawTime: number,
@@ -1752,9 +1816,11 @@ export function evaluateTimeline(
     zoomScale: 1.0 + 0.01 * Math.sin(normT * Math.PI) + 0.004 * impactPulse,
   };
 
-  const stageLabel = isFinished
-    ? `${lastPass.colsAfter}×${lastPass.rowsAfter} 完成`
-    : `${activePass.colsBefore}×${activePass.rowsBefore} → ${activePass.colsAfter}×${activePass.rowsAfter}`;
+  const stageLabel = opts.skipStageLabel
+    ? ''
+    : isFinished
+      ? `${lastPass.colsAfter}×${lastPass.rowsAfter} 完成`
+      : `${activePass.colsBefore}×${activePass.rowsBefore} → ${activePass.colsAfter}×${activePass.rowsAfter}`;
 
   return {
     time: t,

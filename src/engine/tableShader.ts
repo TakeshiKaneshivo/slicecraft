@@ -257,6 +257,15 @@ export interface TableUniforms {
   uLeftHandShadowMap: THREE.IUniform<THREE.Texture>;
   uUseLeftHandShadow: THREE.IUniform<number>;
   uLeftHandBounds: THREE.IUniform<THREE.Vector4>;
+  uTemporalShadow: THREE.IUniform<number>;
+  uKnifePosA: THREE.IUniform<THREE.Vector3>;
+  uKnifeRotCSA: THREE.IUniform<THREE.Vector2>;
+  uKnifePosB: THREE.IUniform<THREE.Vector3>;
+  uKnifeRotCSB: THREE.IUniform<THREE.Vector2>;
+  uLeftHandPosA: THREE.IUniform<THREE.Vector3>;
+  uLeftHandRotCSA: THREE.IUniform<THREE.Vector2>;
+  uLeftHandPosB: THREE.IUniform<THREE.Vector3>;
+  uLeftHandRotCSB: THREE.IUniform<THREE.Vector2>;
   uBoardRotCS: THREE.IUniform<THREE.Vector2>;
   uTableMap: THREE.IUniform<THREE.Texture>;
   uHasTableMap: THREE.IUniform<number>;
@@ -307,6 +316,15 @@ export function createTableMaterial(
     uLeftHandShadowMap: sharedSlab.uLeftHandShadowMap,
     uUseLeftHandShadow: sharedSlab.uUseLeftHandShadow,
     uLeftHandBounds: sharedSlab.uLeftHandBounds,
+    uTemporalShadow: sharedSlab.uTemporalShadow,
+    uKnifePosA: sharedSlab.uKnifePosA,
+    uKnifeRotCSA: sharedSlab.uKnifeRotCSA,
+    uKnifePosB: sharedSlab.uKnifePosB,
+    uKnifeRotCSB: sharedSlab.uKnifeRotCSB,
+    uLeftHandPosA: sharedSlab.uLeftHandPosA,
+    uLeftHandRotCSA: sharedSlab.uLeftHandRotCSA,
+    uLeftHandPosB: sharedSlab.uLeftHandPosB,
+    uLeftHandRotCSB: sharedSlab.uLeftHandRotCSB,
     uBoardRotCS: sharedSlab.uBoardRotCS,
     uTableMap: { value: placeholderTex },
     uHasTableMap: { value: 0 },

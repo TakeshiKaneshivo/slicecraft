@@ -4,7 +4,11 @@ import type {
   WorkerStartPayload,
   WorkerToMainMessage,
 } from './exportWorker';
-import { loadHandAssetImages, loadLeftHandAssetImages } from './handAssets';
+import {
+  loadHandAssetImages,
+  loadLeftHandAssetImages,
+  type PreprocessedHandData,
+} from './handAssets';
 import { extractSquareRgbaPixels } from './imagePyramid';
 import { loadMaterialDetailImage } from './materialAssets';
 import type { PreloadedSceneAssets, SliceSceneRenderer } from './renderer';
@@ -28,6 +32,8 @@ import {
   findSupportedVideoConfig,
   formatEncoderLabel,
   getExportDimensions,
+  getExportRuntimeHints,
+  getRecommendedEncoderHighWater,
   isWebCodecsSupported,
   waitForEncoderDrain,
   type ProbedVideoConfig,
@@ -79,6 +85,84 @@ async function createSafeBitmap(
   }
 }
 
+interface WakeLockSentinelLike {
+  released?: boolean;
+  release: () => Promise<void>;
+}
+
+/**
+ * Silently holds a Screen Wake Lock during export so mobile devices do not auto-lock
+ * mid-render and kill the GPU/VideoEncoder session. No-op when unsupported.
+ */
+function acquireExportWakeLock(): { release: () => void } {
+  if (typeof navigator === 'undefined') return { release: () => {} };
+  const wakeLockApi = (
+    navigator as unknown as {
+      wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+    }
+  ).wakeLock;
+  if (!wakeLockApi || typeof wakeLockApi.request !== 'function') {
+    return { release: () => {} };
+  }
+
+  let released = false;
+  let sentinel: WakeLockSentinelLike | null = null;
+
+  const requestLock = () => {
+    if (released) return;
+    void wakeLockApi
+      .request('screen')
+      .then((s) => {
+        if (released) {
+          void s.release().catch(() => {});
+          return;
+        }
+        sentinel = s;
+      })
+      .catch(() => {
+        // Ignore permission/low-battery rejection silently
+      });
+  };
+
+  const onVisibilityChange = () => {
+    if (!released && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      requestLock();
+    }
+  };
+
+  requestLock();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
+  return {
+    release: () => {
+      if (released) return;
+      released = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      const active = sentinel;
+      sentinel = null;
+      if (active && !active.released) {
+        void active.release().catch(() => {});
+      }
+    },
+  };
+}
+
+function clonePreprocessedHandData(
+  src: PreprocessedHandData | null | undefined,
+): PreprocessedHandData | null {
+  if (!src) return null;
+  return {
+    data: src.data.slice(),
+    width: src.width,
+    height: src.height,
+    uvBounds: src.uvBounds,
+  };
+}
+
 async function prepareWorkerAssets(
   sceneRenderer: SliceSceneRenderer,
   croppedCanvas: HTMLCanvasElement,
@@ -105,36 +189,35 @@ async function prepareWorkerAssets(
 
   const [
     tableBitmap,
-    handColorBitmap,
     handShadowBitmap,
-    leftHandColorBitmap,
     leftHandShadowBitmap,
     matDetailBitmap,
   ] = await Promise.all([
     createSafeBitmap(customTable ? customTable.canvas : presetTable?.img),
-    createSafeBitmap(rightHand?.colorImg),
     createSafeBitmap(rightHand?.shadowImg),
-    createSafeBitmap(leftHand?.colorImg),
     createSafeBitmap(leftHand?.shadowImg),
     createSafeBitmap(matDetail?.img),
   ]);
+
+  const handColorData = clonePreprocessedHandData(rightHand?.colorData);
+  const leftHandColorData = clonePreprocessedHandData(leftHand?.colorData);
 
   const preloadedAssets: PreloadedSceneAssets = {
     tableBitmap,
     tablePbrParams: customTable ? CUSTOM_TABLE_PBR : presetTable?.meta.pbrParams,
     tableBgHex: customTable ? customTable.bgHex : presetTable?.meta.bgHex,
-    handColorBitmap,
+    handColorData,
     handShadowBitmap,
-    leftHandColorBitmap,
+    leftHandColorData,
     leftHandShadowBitmap,
     matDetailBitmap,
   };
 
   const transferables: Transferable[] = [sourceRgba.buffer];
   if (tableBitmap) transferables.push(tableBitmap);
-  if (handColorBitmap) transferables.push(handColorBitmap);
+  if (handColorData) transferables.push(handColorData.data.buffer);
   if (handShadowBitmap) transferables.push(handShadowBitmap);
-  if (leftHandColorBitmap) transferables.push(leftHandColorBitmap);
+  if (leftHandColorData) transferables.push(leftHandColorData.data.buffer);
   if (leftHandShadowBitmap) transferables.push(leftHandShadowBitmap);
   if (matDetailBitmap) transferables.push(matDetailBitmap);
 
@@ -143,11 +226,15 @@ async function prepareWorkerAssets(
 
 function closePreloadedBitmaps(assets: PreloadedSceneAssets): void {
   assets.tableBitmap?.close();
-  assets.handColorBitmap?.close();
   assets.handShadowBitmap?.close();
-  assets.leftHandColorBitmap?.close();
   assets.leftHandShadowBitmap?.close();
   assets.matDetailBitmap?.close();
+  assets.tableBitmap = null;
+  assets.handColorData = null;
+  assets.handShadowBitmap = null;
+  assets.leftHandColorData = null;
+  assets.leftHandShadowBitmap = null;
+  assets.matDetailBitmap = null;
 }
 
 async function exportViaWorker(args: {
@@ -410,106 +497,116 @@ export async function exportSliceVideo(params: {
     etaMs: 0,
   });
 
-  // Probe video & audio configs and await scene textures in parallel
-  const [probedVideo, audioConfig] = await Promise.all([
-    findSupportedVideoConfig(width, height, fps, bitrate),
-    soundStyle !== 'mute' ? findSupportedAudioConfig() : Promise.resolve(null),
-    sceneRenderer.waitForAssetsReady(),
-  ]);
-
-  if (signal.aborted) {
-    throw new DOMException('Export cancelled', 'AbortError');
-  }
-
-  // Launch offline stereo audio synthesis immediately in parallel with GPU video rendering!
-  // Also synthesize audio for the MediaRecorder fallback when soundStyle !== 'mute'.
-  const activeAudioConfig = probedVideo && soundStyle !== 'mute' ? audioConfig : null;
-  const shouldSynthesizeAudio =
-    soundStyle !== 'mute' && (Boolean(activeAudioConfig) || !probedVideo);
-  const audioSampleRate = activeAudioConfig?.sampleRate ?? 48000;
-  const audioPromise: Promise<AudioBuffer | null> = shouldSynthesizeAudio
-    ? renderOfflineAudioTrack(schedule, soundStyle, audioSampleRate, resolvedTurnMode).catch(
-        () => null,
-      )
-    : Promise.resolve(null);
-
-  let lastReportedFrame = 0;
-  const trackProgress = (p: ExportProgress) => {
-    lastReportedFrame = p.currentFrame;
-    onProgress(p);
-  };
-
-  // Fast path: Isolated OffscreenCanvas Web Worker (zero UI jank, zero background-tab throttling!)
-  if (probedVideo && croppedCanvas && canUseExportWorker()) {
-    try {
-      return await exportViaWorker({
-        sceneRenderer,
-        croppedCanvas,
-        schedule,
-        exportConfig,
-        probedVideo,
-        audioConfig: activeAudioConfig,
-        audioPromise,
-        signal,
-        onProgress: trackProgress,
-      });
-    } catch (err) {
-      if ((err as DOMException)?.name === 'AbortError' || signal.aborted) {
-        onProgress({
-          phase: 'cancelled',
-          currentFrame: lastReportedFrame,
-          totalFrames,
-          elapsedMs: performance.now() - startWallMs,
-          etaMs: 0,
-        });
-        throw new DOMException('Export cancelled', 'AbortError');
-      }
-      // Only fall back to main thread if Worker failed during initialization
-      if (!(err as { fatalInit?: boolean })?.fatalInit) {
-        throw err;
-      }
-    }
-  }
-
-  // Fallback path: Optimized main-thread WebCodecs or MediaRecorder
-  sceneRenderer.resize(width, height, exportConfig.aspectRatio);
+  const wakeLock = acquireExportWakeLock();
 
   try {
-    if (probedVideo) {
-      return await exportViaWebCodecs({
+    // Probe video & audio configs and await scene textures in parallel
+    const [probedVideo, audioConfig] = await Promise.all([
+      findSupportedVideoConfig(width, height, fps, bitrate),
+      soundStyle !== 'mute' ? findSupportedAudioConfig() : Promise.resolve(null),
+      sceneRenderer.waitForAssetsReady(),
+    ]);
+
+    if (signal.aborted) {
+      throw new DOMException('Export cancelled', 'AbortError');
+    }
+
+    // Launch offline stereo audio synthesis immediately in parallel with GPU video rendering!
+    // Also synthesize audio for the MediaRecorder fallback when soundStyle !== 'mute'.
+    const activeAudioConfig = probedVideo && soundStyle !== 'mute' ? audioConfig : null;
+    const shouldSynthesizeAudio =
+      soundStyle !== 'mute' && (Boolean(activeAudioConfig) || !probedVideo);
+    const audioSampleRate = activeAudioConfig?.sampleRate ?? 48000;
+    const audioPromise: Promise<AudioBuffer | null> = shouldSynthesizeAudio
+      ? renderOfflineAudioTrack(schedule, soundStyle, audioSampleRate, resolvedTurnMode).catch(
+          () => null,
+        )
+      : Promise.resolve(null);
+
+    let lastReportedFrame = 0;
+    const trackProgress = (p: ExportProgress) => {
+      lastReportedFrame = p.currentFrame;
+      onProgress(p);
+    };
+
+    // Fast path: Isolated OffscreenCanvas Web Worker (zero UI jank, zero background-tab throttling!)
+    if (probedVideo && croppedCanvas && canUseExportWorker()) {
+      // Free idle preview RenderTargets (~15-45 MB VRAM) while Worker holds its own WebGL2 context
+      sceneRenderer.releaseTransientTargets();
+      try {
+        return await exportViaWorker({
+          sceneRenderer,
+          croppedCanvas,
+          schedule,
+          exportConfig,
+          probedVideo,
+          audioConfig: activeAudioConfig,
+          audioPromise,
+          signal,
+          onProgress: trackProgress,
+        });
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError' || signal.aborted) {
+          onProgress({
+            phase: 'cancelled',
+            currentFrame: lastReportedFrame,
+            totalFrames,
+            elapsedMs: performance.now() - startWallMs,
+            etaMs: 0,
+          });
+          throw new DOMException('Export cancelled', 'AbortError');
+        }
+        // Only fall back to main thread if Worker failed during initialization
+        if (!(err as { fatalInit?: boolean })?.fatalInit) {
+          throw err;
+        }
+      }
+    }
+
+    // Fallback path: Optimized main-thread WebCodecs or MediaRecorder
+    sceneRenderer.setMsaaEnabled(false);
+    sceneRenderer.resize(width, height, exportConfig.aspectRatio);
+
+    try {
+      if (probedVideo) {
+        return await exportViaWebCodecs({
+          sceneRenderer,
+          schedule,
+          exportConfig,
+          probedVideo,
+          audioConfig: activeAudioConfig,
+          audioPromise,
+          width,
+          height,
+          fps,
+          totalFrames,
+          startWallMs,
+          signal,
+          onProgress: trackProgress,
+        });
+      }
+
+      return await exportViaMediaRecorder({
         sceneRenderer,
         schedule,
         exportConfig,
-        probedVideo,
-        audioConfig: activeAudioConfig,
         audioPromise,
+        bitrate,
         width,
         height,
         fps,
         totalFrames,
         startWallMs,
         signal,
-        onProgress: trackProgress,
+        onProgress,
       });
+    } finally {
+      // Always restore preview MSAA and backing resolution
+      sceneRenderer.setMsaaEnabled(true);
+      sceneRenderer.resize(previewWidth, previewHeight, exportConfig.aspectRatio);
     }
-
-    return await exportViaMediaRecorder({
-      sceneRenderer,
-      schedule,
-      exportConfig,
-      audioPromise,
-      bitrate,
-      width,
-      height,
-      fps,
-      totalFrames,
-      startWallMs,
-      signal,
-      onProgress,
-    });
   } finally {
-    // Always restore preview canvas backing resolution
-    sceneRenderer.resize(previewWidth, previewHeight, exportConfig.aspectRatio);
+    wakeLock.release();
   }
 }
 
@@ -592,10 +689,49 @@ async function exportViaWebCodecs(args: {
     audioEncoder.configure(audioConfig);
   }
 
+  const { isMobileDevice } = getExportRuntimeHints();
   const canvas = sceneRenderer.renderer.domElement;
   const keyFrameInterval = fps * 2;
-  const highWater = width * height > 1_200_000 ? 6 : 8;
+  const highWater = getRecommendedEncoderHighWater(width, height, isMobileDevice);
   const fastYield = createFastYield();
+  const localAbort = new AbortController();
+  const onParentAbort = () => localAbort.abort();
+  signal.addEventListener('abort', onParentAbort, { once: true });
+
+  const onContextLost = (ev: Event) => {
+    ev.preventDefault();
+    encodeError = new Error('WebGL context lost during export (keep app in foreground)');
+    localAbort.abort();
+  };
+  canvas.addEventListener('webglcontextlost', onContextLost);
+
+  // Start AAC audio encoding as soon as offline synthesis completes so it overlaps with video frames
+  const encodeAudioTask: Promise<boolean> =
+    audioEncoder && audioConfig
+      ? audioPromise.then(async (audioBuffer) => {
+          if (signal.aborted || localAbort.signal.aborted) {
+            throw new DOMException('Export cancelled', 'AbortError');
+          }
+          if (encodeError) throw encodeError;
+          if (!audioBuffer) {
+            await encodeMinimalSilentAudio(audioEncoder, audioConfig.sampleRate);
+            return false;
+          }
+          const ch0 = audioBuffer.getChannelData(0);
+          const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+          await encodeAudioPcmToMuxer({
+            audioEncoder,
+            ch0,
+            ch1,
+            sampleRate: audioBuffer.sampleRate,
+            getEncodeError: () => encodeError,
+            signal: localAbort.signal,
+            isAborted: () => signal.aborted,
+          });
+          return true;
+        })
+      : Promise.resolve(false);
+  encodeAudioTask.catch(() => {});
 
   let lastReportWall = performance.now();
   let lastReportFrame = 0;
@@ -617,7 +753,13 @@ async function exportViaWebCodecs(args: {
       if (encodeError) throw encodeError;
 
       if (encoder.encodeQueueSize > highWater) {
-        await waitForEncoderDrain(encoder, highWater, signal, undefined, () => encodeError);
+        await waitForEncoderDrain(
+          encoder,
+          highWater,
+          localAbort.signal,
+          () => signal.aborted,
+          () => encodeError,
+        );
         if (encodeError) throw encodeError;
       }
 
@@ -636,7 +778,7 @@ async function exportViaWebCodecs(args: {
 
       // Throttle UI progress updates to ~10 Hz (avoids React/backdrop-filter repaint storm!)
       const now = performance.now();
-      if (now - lastReportWall >= 100 || i === totalFrames - 1) {
+      if (now - lastReportWall >= 350 || i === totalFrames - 1) {
         const dtSec = Math.max(0.001, (now - lastReportWall) / 1000);
         const instantFps = (i + 1 - lastReportFrame) / dtSec;
         smoothedFps = smoothedFps > 0 ? smoothedFps * 0.6 + instantFps * 0.4 : instantFps;
@@ -684,32 +826,14 @@ async function exportViaWebCodecs(args: {
       encoderHasAudio: willMuxAudio,
     });
 
-    // Overlap VideoEncoder flush with batched AAC encoding of pre-rendered stereo track
-    const encodeAudioTask = async (): Promise<boolean> => {
-      if (!audioEncoder || !audioConfig) return false;
-      const audioBuffer = await audioPromise;
-      if (!audioBuffer) {
-        await encodeMinimalSilentAudio(audioEncoder, audioConfig.sampleRate);
-        return false;
-      }
-      const ch0 = audioBuffer.getChannelData(0);
-      const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-      await encodeAudioPcmToMuxer({
-        audioEncoder,
-        ch0,
-        ch1,
-        sampleRate: audioBuffer.sampleRate,
-        getEncodeError: () => encodeError,
-        signal,
-      });
-      return true;
-    };
-
-    const [, encodedAudio] = await Promise.all([encoder.flush(), encodeAudioTask()]);
+    const [, encodedAudio] = await Promise.all([encoder.flush(), encodeAudioTask]);
     hasAudioEncoded = encodedAudio;
     if (encodeError) throw encodeError;
     muxer.finalize();
   } finally {
+    localAbort.abort();
+    signal.removeEventListener('abort', onParentAbort);
+    canvas.removeEventListener('webglcontextlost', onContextLost);
     fastYield.dispose();
     if (encoder.state !== 'closed') {
       encoder.close();
@@ -896,8 +1020,9 @@ async function exportViaMediaRecorder(args: {
     const recordStartWall = performance.now();
     const frameIntervalMs = 1000 / fps;
     let lastReportWall = performance.now();
+    let renderedCount = 0;
 
-    for (let i = 0; i < totalFrames; i++) {
+    for (let i = 0; i < totalFrames; ) {
       if (signal.aborted) {
         if (recorder.state !== 'inactive') {
           recorder.stop();
@@ -913,22 +1038,31 @@ async function exportViaMediaRecorder(args: {
         throw new DOMException('Export cancelled', 'AbortError');
       }
 
-      const t = i / fps;
-      sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
+      // Real-time MediaRecorder must stay locked 1:1 to wall-clock & audioSource:
+      // force single-pass (1x) and advance to actual wall-clock frame if device lags behind fps.
+      const elapsedSec = (performance.now() - recordStartWall) / 1000;
+      const wallIdx = Math.min(totalFrames - 1, Math.floor(elapsedSec * fps));
+      if (wallIdx > i) {
+        i = wallIdx;
+      }
+
+      const t = Math.min(schedule.duration, i / fps);
+      sceneRenderer.renderExportFrame(schedule, t, 1, fps);
       track.requestFrame?.();
+      renderedCount++;
 
       const now = performance.now();
-      if (now - lastReportWall >= 100 || i === totalFrames - 1) {
+      if (now - lastReportWall >= 350 || i === totalFrames - 1) {
         lastReportWall = now;
         const elapsedMs = now - startWallMs;
-        const avg = elapsedMs / Math.max(1, i + 1);
+        const remainingSec = Math.max(0, schedule.duration - (now - recordStartWall) / 1000);
         onProgress({
           phase: 'rendering',
           currentFrame: i + 1,
           totalFrames,
           elapsedMs,
-          etaMs: avg * (totalFrames - 1 - i),
-          fpsRate: Math.round((i + 1) / Math.max(0.001, elapsedMs / 1000)),
+          etaMs: remainingSec * 1000,
+          fpsRate: Math.round(renderedCount / Math.max(0.001, (now - recordStartWall) / 1000)),
           isHardware: false,
           usedWorker: false,
           encoderName: `MediaRecorder (${mimeType.split(';')[0]}${hasAudio ? '+Audio' : ''})`,
@@ -937,14 +1071,24 @@ async function exportViaMediaRecorder(args: {
         });
       }
 
+      if (i >= totalFrames - 1) {
+        const tailWait = recordStartWall + schedule.duration * 1000 - performance.now();
+        if (tailWait > 1) {
+          await new Promise((r) => setTimeout(r, Math.min(100, tailWait)));
+        }
+        break;
+      }
+
       // Pace capture against wall-clock schedule so MediaRecorder timestamps match intended playback speed
-      const targetWall = recordStartWall + (i + 1) * frameIntervalMs;
+      const nextIdx = i + 1;
+      const targetWall = recordStartWall + nextIdx * frameIntervalMs;
       const waitMs = targetWall - performance.now();
       if (waitMs > 1) {
         await new Promise((r) => setTimeout(r, Math.min(50, waitMs)));
-      } else if (i % 4 === 0) {
+      } else if (renderedCount % 4 === 0) {
         await new Promise((r) => setTimeout(r, 0));
       }
+      i = nextIdx;
     }
 
     if (recorder.state !== 'inactive') {

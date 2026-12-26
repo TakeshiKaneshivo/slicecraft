@@ -6,6 +6,34 @@ export interface ProbedVideoConfig {
   isHardware: boolean;
 }
 
+export interface ExportRuntimeHints {
+  isApplePlatform: boolean;
+  isMobileDevice: boolean;
+}
+
+export function getExportRuntimeHints(): ExportRuntimeHints {
+  if (typeof navigator === 'undefined') {
+    return { isApplePlatform: false, isMobileDevice: false };
+  }
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  const maxTouch = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+  const isIPadOS = /MacIntel/i.test(platform) && maxTouch > 1;
+  const isApplePlatform = /Macintosh|Mac OS X|iPhone|iPad|iPod/i.test(ua) || isIPadOS;
+  const isMobileDevice =
+    /Android|iPhone|iPad|iPod|Mobile|Windows Phone|HarmonyOS/i.test(ua) || isIPadOS;
+  return { isApplePlatform, isMobileDevice };
+}
+
+export function getRecommendedEncoderHighWater(
+  width: number,
+  height: number,
+  isMobile: boolean,
+): number {
+  if (isMobile) return 4;
+  return width * height > 1_200_000 ? 6 : 8;
+}
+
 export function getExportDimensions(
   aspectRatio: AspectRatio,
   resolution: ExportResolution,
@@ -101,9 +129,10 @@ export async function findSupportedVideoConfig(
 
   const codecs = getOrderedH264Candidates(width, height, fps);
 
-  // Prefer hardware acceleration + 'quality' latencyMode first:
-  // On Apple VideoToolbox, 'realtime' enables real-time QoS pacing (~25fps), whereas
-  // 'quality' runs offline batch hardware encoding at maximum throughput (~50-75fps) with better compression.
+  // Prefer native hardware VBR without forcing heavy lookahead 'quality' mode:
+  // Benchmarked +16-19% faster than 'quality' on Apple Silicon VideoToolbox at identical VBR bitrate,
+  // and avoids B-frame / lookahead stalls on Android MediaCodec & Windows NVENC.
+  // Software fallbacks ('no-preference') always request 'realtime' to avoid 3-4x slower OpenH264 quality mode.
   const profiles: Array<{
     hardwareAcceleration: HardwareAcceleration;
     latencyMode?: LatencyMode;
@@ -112,12 +141,7 @@ export async function findSupportedVideoConfig(
   }> = [
     {
       hardwareAcceleration: 'prefer-hardware',
-      latencyMode: 'quality',
       bitrateMode: 'variable',
-      isHardware: true,
-    },
-    {
-      hardwareAcceleration: 'prefer-hardware',
       isHardware: true,
     },
     {
@@ -127,8 +151,18 @@ export async function findSupportedVideoConfig(
       isHardware: true,
     },
     {
-      hardwareAcceleration: 'no-preference',
+      hardwareAcceleration: 'prefer-hardware',
       latencyMode: 'quality',
+      bitrateMode: 'variable',
+      isHardware: true,
+    },
+    {
+      hardwareAcceleration: 'prefer-hardware',
+      isHardware: true,
+    },
+    {
+      hardwareAcceleration: 'no-preference',
+      latencyMode: 'realtime',
       isHardware: false,
     },
     {

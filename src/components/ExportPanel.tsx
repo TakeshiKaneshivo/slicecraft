@@ -327,8 +327,8 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
 
               <div className="h-2 w-full overflow-hidden rounded-full bg-blue-950/10">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-sky-400 to-blue-600 transition-[width] duration-150"
-                  style={{ width: `${Math.max(3, progressPct)}%` }}
+                  className="h-full w-full origin-left rounded-full bg-gradient-to-r from-sky-400 to-blue-600 will-change-transform"
+                  style={{ transform: `scaleX(${Math.max(0.03, progressPct / 100)})` }}
                 />
               </div>
 

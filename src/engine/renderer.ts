@@ -5,10 +5,12 @@ import {
   createHandTexturesFromSources,
   createLeftHandAssetTextures,
   createLeftHandShadowBounds,
+  type PreprocessedHandData,
 } from './handAssets';
 import {
   createHelperHandRig,
   createPhotorealHandRig,
+  type HandLocalBounds,
   type HelperLeftHandRig,
   type PhotorealHandRig,
 } from './handKnifeRig';
@@ -36,10 +38,12 @@ import {
 } from './tableAssets';
 import { createTableMaterial, type TableUniforms } from './tableShader';
 import {
+  evaluateShutterProbe,
   evaluateTimeline,
   SLAB_HEIGHT,
   SLAB_SIZE,
   type EvaluateTimelineOptions,
+  type ShutterMotionProbe,
 } from './timeline';
 import type {
   AspectRatio,
@@ -89,47 +93,82 @@ function getJitterTable(samples: number): ReadonlyArray<readonly [number, number
   return JITTER_8;
 }
 
-function computeShutterMotionWorld(a: TimelineState, b: TimelineState): number {
-  let maxTravel = Math.abs(a.boardRotY - b.boardRotY) * 2.83;
+function computeShutterMotionFromProbe(
+  probe: ShutterMotionProbe,
+  mid: TimelineState,
+): number {
+  let maxTravel = Math.abs(probe.boardRotY - mid.boardRotY) * 2.83;
 
-  if (a.knife.visible || b.knife.visible) {
+  if (probe.knifeVisible || mid.knife.visible) {
     // Camera views from ~80 deg overhead: compute true XZ blade-center travel + damped vertical foreshortening
-    const rotA = a.knife.rotY + a.knife.yawDrift;
-    const rotB = b.knife.rotY + b.knife.yawDrift;
-    const cxA = a.knife.x + Math.sin(rotA) * a.knife.drawOffset;
-    const czA = a.knife.z + Math.cos(rotA) * a.knife.drawOffset;
-    const cxB = b.knife.x + Math.sin(rotB) * b.knife.drawOffset;
-    const czB = b.knife.z + Math.cos(rotB) * b.knife.drawOffset;
+    const rotA = probe.knifeRotY + probe.knifeYawDrift;
+    const rotB = mid.knife.rotY + mid.knife.yawDrift;
+    const cxA = probe.knifeX + Math.sin(rotA) * probe.knifeDrawOffset;
+    const czA = probe.knifeZ + Math.cos(rotA) * probe.knifeDrawOffset;
+    const cxB = mid.knife.x + Math.sin(rotB) * mid.knife.drawOffset;
+    const czB = mid.knife.z + Math.cos(rotB) * mid.knife.drawOffset;
 
     const dx = cxA - cxB;
     const dz = czA - czB;
-    const dy = (a.knife.y - b.knife.y) * 0.22;
+    const dy = (probe.knifeY - mid.knife.y) * 0.22;
     const lin = Math.hypot(dx, dy, dz);
     const ang =
       Math.abs(rotA - rotB) * 2.1 +
-      Math.abs(a.knife.pitch - b.knife.pitch) * 1.1;
+      Math.abs(probe.knifePitch - mid.knife.pitch) * 1.1;
     const rightTravel = lin + ang;
     if (rightTravel > maxTravel) maxTravel = rightTravel;
   }
 
-  if (a.leftHand.visible || b.leftHand.visible) {
-    const lx = a.leftHand.x - b.leftHand.x;
-    const ly = (a.leftHand.y - b.leftHand.y) * 0.22;
-    const lz = a.leftHand.z - b.leftHand.z;
-    const leftTravel = Math.hypot(lx, ly, lz) + Math.abs(a.leftHand.rotY - b.leftHand.rotY) * 1.6;
+  if (probe.leftVisible || mid.leftHand.visible) {
+    const lx = probe.leftX - mid.leftHand.x;
+    const ly = (probe.leftY - mid.leftHand.y) * 0.22;
+    const lz = probe.leftZ - mid.leftHand.z;
+    const leftTravel =
+      Math.hypot(lx, ly, lz) + Math.abs(probe.leftRotY - mid.leftHand.rotY) * 1.6;
     if (leftTravel > maxTravel) maxTravel = leftTravel;
   }
 
   return maxTravel;
 }
 
+function projectLocalBoundsToWorldAabb(
+  bounds: HandLocalBounds,
+  centerX: number,
+  centerZ: number,
+  rotY: number,
+  margin: number,
+  out: Float64Array,
+): void {
+  const x0 = bounds[0] - margin;
+  const x1 = bounds[1] + margin;
+  const z0 = bounds[2] - margin;
+  const z1 = bounds[3] + margin;
+  const c = Math.cos(rotY);
+  const s = Math.sin(rotY);
+
+  // Three.js Y-rotation maps local (x, z) -> world (x*c + z*s, -x*s + z*c)
+  const wx0 = centerX + x0 * c + z0 * s;
+  const wz0 = centerZ - x0 * s + z0 * c;
+  const wx1 = centerX + x1 * c + z0 * s;
+  const wz1 = centerZ - x1 * s + z0 * c;
+  const wx2 = centerX + x0 * c + z1 * s;
+  const wz2 = centerZ - x0 * s + z1 * c;
+  const wx3 = centerX + x1 * c + z1 * s;
+  const wz3 = centerZ - x1 * s + z1 * c;
+
+  out[0] = Math.min(wx0, wx1, wx2, wx3);
+  out[1] = Math.max(wx0, wx1, wx2, wx3);
+  out[2] = Math.min(wz0, wz1, wz2, wz3);
+  out[3] = Math.max(wz0, wz1, wz2, wz3);
+}
+
 export interface PreloadedSceneAssets {
   tableBitmap?: ImageBitmap | null;
   tablePbrParams?: readonly [number, number, number, number];
   tableBgHex?: number;
-  handColorBitmap?: ImageBitmap | null;
+  handColorData?: PreprocessedHandData | null;
   handShadowBitmap?: ImageBitmap | null;
-  leftHandColorBitmap?: ImageBitmap | null;
+  leftHandColorData?: PreprocessedHandData | null;
   leftHandShadowBitmap?: ImageBitmap | null;
   matDetailBitmap?: ImageBitmap | null;
 }
@@ -137,6 +176,8 @@ export interface PreloadedSceneAssets {
 export interface SliceRendererOptions {
   preserveDrawingBuffer?: boolean;
   preloadedAssets?: PreloadedSceneAssets;
+  maxAnisotropyCap?: number;
+  enableMsaa?: boolean;
 }
 
 const ACCUM_VERTEX = /* glsl */ `
@@ -155,6 +196,16 @@ varying vec2 vUv;
 void main() {
   vec4 c = texture2D(uSource, vUv);
   gl_FragColor = vec4(c.rgb * uWeight, 1.0);
+}
+`;
+
+const ACCUM_RGBA_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform sampler2D uSource;
+uniform float uWeight;
+varying vec2 vUv;
+void main() {
+  gl_FragColor = texture2D(uSource, vUv) * uWeight;
 }
 `;
 
@@ -178,6 +229,29 @@ void main() {
 }
 `;
 
+const PRESENT_COMPOSITE_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform sampler2D uBg;
+uniform sampler2D uHandAccum;
+varying vec2 vUv;
+
+vec3 linearToSrgb(vec3 c) {
+  vec3 clamped = max(c, vec3(0.0));
+  vec3 low = clamped * 12.92;
+  vec3 high = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+  return mix(high, low, step(clamped, vec3(0.0031308)));
+}
+
+void main() {
+  vec3 bg = texture2D(uBg, vUv).rgb;
+  vec4 hand = texture2D(uHandAccum, vUv);
+  vec3 linearCol = bg * max(0.0, 1.0 - hand.a) + hand.rgb;
+  linearCol = linearCol / (vec3(1.0) + linearCol * 0.12);
+  vec3 srgb = clamp(linearToSrgb(linearCol), 0.0, 1.0);
+  gl_FragColor = vec4(srgb, 1.0);
+}
+`;
+
 export class SliceSceneRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
@@ -185,6 +259,7 @@ export class SliceSceneRenderer {
 
   private readonly lightDir = new THREE.Vector3(-0.46, 0.80, -0.38).normalize();
   private readonly slabGroup: THREE.Group;
+  private readonly tableMesh: THREE.Mesh;
   private readonly slabMaterials: THREE.ShaderMaterial[] = [];
   private readonly slabUniforms: SlabUniforms;
   private readonly tableUniforms: TableUniforms;
@@ -193,6 +268,12 @@ export class SliceSceneRenderer {
   private readonly matDetailPlaceholderTex: THREE.DataTexture;
   private readonly handRig: PhotorealHandRig;
   private readonly leftHandRig: HelperLeftHandRig;
+  private readonly maxAnisoCap: number;
+  private readonly rtType: THREE.TextureDataType;
+  private readonly supportedMsaaSamples: number;
+  private msaaSamples: number;
+  private readonly rightAabbTmp = new Float64Array(4);
+  private readonly leftAabbTmp = new Float64Array(4);
 
   private activePresetTableTex: THREE.Texture | null = null;
   private customTableAsset: CustomTableAsset | null = null;
@@ -231,14 +312,17 @@ export class SliceSceneRenderer {
   private width = 720;
   private height = 720;
 
-  // Dual offscreen targets: MSAA 4x ONLY for 1-sample renders; 0x MSAA for Halton SSAA multi-sample passes
+  // Offscreen render targets (lazily allocated, capability-safe HalfFloat + MSAA)
   private sceneRTMsaa: THREE.WebGLRenderTarget | null = null;
   private sceneRTNoMsaa: THREE.WebGLRenderTarget | null = null;
   private accumRT: THREE.WebGLRenderTarget | null = null;
+  private handRT: THREE.WebGLRenderTarget | null = null;
   private readonly quadScene = new THREE.Scene();
   private readonly quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly accumMat: THREE.ShaderMaterial;
+  private readonly accumRgbaMat: THREE.ShaderMaterial;
   private readonly presentMat: THREE.ShaderMaterial;
+  private readonly presentCompositeMat: THREE.ShaderMaterial;
   private readonly quadMesh: THREE.Mesh;
 
   private disposed = false;
@@ -285,6 +369,22 @@ export class SliceSceneRenderer {
     // and causing 1/N brightness flicker when effectiveSamples changes dynamically per frame.
     // Main 3D scene clears explicitly via clear(true, true, false) and scene.background; fullscreen quads overwrite.
     this.renderer.autoClear = false;
+    this.maxAnisoCap = Math.max(1, Math.min(4, options?.maxAnisotropyCap ?? 4));
+
+    const gl = this.renderer.getContext();
+    const isWebGL2 = this.renderer.capabilities.isWebGL2;
+    const supportsHalfFloatRT =
+      isWebGL2 &&
+      Boolean(
+        gl.getExtension('EXT_color_buffer_float') ||
+          gl.getExtension('EXT_color_buffer_half_float'),
+      );
+    this.rtType = supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    const maxSamples = isWebGL2
+      ? Number(gl.getParameter((gl as WebGL2RenderingContext).MAX_SAMPLES) || 0)
+      : 0;
+    this.supportedMsaaSamples = isWebGL2 && maxSamples >= 2 ? 2 : 0;
+    this.msaaSamples = options?.enableMsaa === false ? 0 : this.supportedMsaaSamples;
 
     const initMeta = getTablePreset(tableStyle === 'custom' ? 'oak-craft' : tableStyle);
 
@@ -366,6 +466,7 @@ export class SliceSceneRenderer {
     const tableMesh = new THREE.Mesh(tableGeom, tableBuilt.material);
     tableMesh.position.y = 0;
     tableMesh.renderOrder = 0;
+    this.tableMesh = tableMesh;
     this.scene.add(tableMesh);
 
     // 3. Photorealistic Dual-Hand 2.5D Rigs (Left cat-claw helper + Right GPU-skinned knife hand)
@@ -376,7 +477,7 @@ export class SliceSceneRenderer {
     this.handRig = createPhotorealHandRig(this.slabUniforms.uLightDir);
     this.scene.add(this.handRig.pivotGroup);
 
-    // 4. Fullscreen accumulation + sRGB present quad
+    // 4. Fullscreen accumulation + sRGB present quads
     this.accumMat = new THREE.ShaderMaterial({
       uniforms: {
         uSource: { value: null },
@@ -390,12 +491,42 @@ export class SliceSceneRenderer {
       transparent: true,
     });
 
+    this.accumRgbaMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uSource: { value: null },
+        uWeight: { value: 1.0 },
+      },
+      vertexShader: ACCUM_VERTEX,
+      fragmentShader: ACCUM_RGBA_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneFactor,
+      transparent: true,
+    });
+
     this.presentMat = new THREE.ShaderMaterial({
       uniforms: {
         uAccum: { value: null },
       },
       vertexShader: ACCUM_VERTEX,
       fragmentShader: PRESENT_FRAGMENT,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.presentCompositeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uBg: { value: null },
+        uHandAccum: { value: null },
+      },
+      vertexShader: ACCUM_VERTEX,
+      fragmentShader: PRESENT_COMPOSITE_FRAGMENT,
       depthTest: false,
       depthWrite: false,
     });
@@ -419,7 +550,7 @@ export class SliceSceneRenderer {
     materialStyle: MaterialStyle,
     tableStyle: TableStyle,
   ): void {
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(this.maxAnisoCap, this.renderer.capabilities.getMaxAnisotropy());
 
     const matMeta = getMaterialDetailMeta(materialStyle);
     this.slabUniforms.uMatDetailParams.value.set(
@@ -434,6 +565,7 @@ export class SliceSceneRenderer {
       this.loadedMaterialStyle = materialStyle;
       this.slabUniforms.uMatDetailMap.value = tex;
       this.slabUniforms.uHasMatDetailMap.value = 1;
+      this.renderer.initTexture(tex);
     }
 
     if (assets.tableBitmap) {
@@ -450,35 +582,44 @@ export class SliceSceneRenderer {
           ? CUSTOM_TABLE_PBR
           : getTablePreset(tableStyle).pbrParams);
       this.tableUniforms.uTablePbrParams.value.set(...pbr);
+      this.renderer.initTexture(tex);
     }
 
-    if (assets.handColorBitmap && assets.handShadowBitmap) {
+    if (assets.handColorData && assets.handShadowBitmap) {
       const { colorTex, shadowTex } = createHandTexturesFromSources(
-        assets.handColorBitmap,
+        assets.handColorData,
         assets.handShadowBitmap,
         maxAniso,
+        this.maxAnisoCap,
       );
       this.activeHandColorTex = colorTex;
       this.activeHandShadowTex = shadowTex;
       this.loadedHandStyle = this.handStyle;
+      this.handRig.setUvBounds(assets.handColorData.uvBounds);
       this.handRig.uniforms.uHandMap.value = colorTex;
       this.handRig.uniforms.uHasHandMap.value = 1;
       this.slabUniforms.uHandShadowMap.value = shadowTex;
       this.slabUniforms.uUseHandShadow.value = 1;
+      this.renderer.initTexture(colorTex);
+      this.renderer.initTexture(shadowTex);
     }
 
-    if (assets.leftHandColorBitmap && assets.leftHandShadowBitmap) {
+    if (assets.leftHandColorData && assets.leftHandShadowBitmap) {
       const { colorTex, shadowTex } = createHandTexturesFromSources(
-        assets.leftHandColorBitmap,
+        assets.leftHandColorData,
         assets.leftHandShadowBitmap,
         maxAniso,
+        this.maxAnisoCap,
       );
       this.activeLeftHandColorTex = colorTex;
       this.activeLeftHandShadowTex = shadowTex;
+      this.leftHandRig.setUvBounds(assets.leftHandColorData.uvBounds);
       this.leftHandRig.uniforms.uHandMap.value = colorTex;
       this.leftHandRig.uniforms.uHasHandMap.value = 1;
       this.slabUniforms.uLeftHandShadowMap.value = shadowTex;
       this.slabUniforms.uUseLeftHandShadow.value = 1;
+      this.renderer.initTexture(colorTex);
+      this.renderer.initTexture(shadowTex);
     }
   }
 
@@ -549,7 +690,7 @@ export class SliceSceneRenderer {
       meta.lockOrientation,
     );
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(this.maxAnisoCap, this.renderer.capabilities.getMaxAnisotropy());
     const p = createMaterialDetailTexture(style, maxAniso)
       .then(({ texture }) => {
         if (this.disposed || version !== this.matLoadVersion) {
@@ -602,11 +743,11 @@ export class SliceSceneRenderer {
     }
     this.handStyle = style;
     const version = ++this.handLoadVersion;
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(this.maxAnisoCap, this.renderer.capabilities.getMaxAnisotropy());
 
     const p = Promise.all([
-      createHandAssetTextures(style, maxAniso),
-      createLeftHandAssetTextures(style, maxAniso),
+      createHandAssetTextures(style, maxAniso, this.maxAnisoCap),
+      createLeftHandAssetTextures(style, maxAniso, this.maxAnisoCap),
     ])
       .then(([rightRes, leftRes]) => {
         if (this.disposed || version !== this.handLoadVersion) {
@@ -623,6 +764,7 @@ export class SliceSceneRenderer {
         this.activeHandShadowTex = rightRes.shadowTex;
         this.loadedHandStyle = style;
 
+        this.handRig.setUvBounds(rightRes.uvBounds);
         this.handRig.uniforms.uHandMap.value = rightRes.colorTex;
         this.handRig.uniforms.uHasHandMap.value = 1;
         this.slabUniforms.uHandShadowMap.value = rightRes.shadowTex;
@@ -633,6 +775,7 @@ export class SliceSceneRenderer {
         if (leftRes) {
           this.activeLeftHandColorTex = leftRes.colorTex;
           this.activeLeftHandShadowTex = leftRes.shadowTex;
+          this.leftHandRig.setUvBounds(leftRes.uvBounds);
           this.leftHandRig.uniforms.uHandMap.value = leftRes.colorTex;
           this.leftHandRig.uniforms.uHasHandMap.value = 1;
           this.slabUniforms.uLeftHandShadowMap.value = leftRes.shadowTex;
@@ -777,49 +920,57 @@ export class SliceSceneRenderer {
     }
   }
 
+  /**
+   * Releases offscreen RenderTargets (recreated lazily on next render) to free GPU VRAM
+   * on the idle preview renderer while an offscreen export Worker is running.
+   */
+  releaseTransientTargets(): void {
+    this.disposeTargets();
+  }
+
+  /**
+   * Toggles offscreen HalfFloat MSAA (disabled during export to save ~15-35% GPU time & ~50MB mobile VRAM,
+   * restored on interactive preview).
+   */
+  setMsaaEnabled(enabled: boolean): void {
+    const next = enabled ? this.supportedMsaaSamples : 0;
+    if (next === this.msaaSamples) return;
+    this.msaaSamples = next;
+    this.sceneRTMsaa?.dispose();
+    this.sceneRTMsaa = null;
+  }
+
   private disposeTargets(): void {
     this.sceneRTMsaa?.dispose();
     this.sceneRTNoMsaa?.dispose();
     this.accumRT?.dispose();
+    this.handRT?.dispose();
     this.sceneRTMsaa = null;
     this.sceneRTNoMsaa = null;
     this.accumRT = null;
+    this.handRT = null;
   }
 
   private ensureSceneRTMsaa(): THREE.WebGLRenderTarget {
     if (!this.sceneRTMsaa) {
-      // 2x MSAA HalfFloat stays inside TBDR on-chip tile memory (avoids 4x MSAA tile spill on Apple Silicon)
+      // 2x MSAA HalfFloat stays inside TBDR on-chip tile memory (capability-guarded fallback)
       this.sceneRTMsaa = new THREE.WebGLRenderTarget(this.width, this.height, {
-        type: THREE.HalfFloatType,
+        type: this.rtType,
         format: THREE.RGBAFormat,
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
         stencilBuffer: false,
-        samples: 2,
+        samples: this.msaaSamples,
       });
     }
     return this.sceneRTMsaa;
   }
 
-  private ensureMultiSampleTargets(): {
-    sceneRT: THREE.WebGLRenderTarget;
-    accumRT: THREE.WebGLRenderTarget;
-  } {
-    if (!this.sceneRTNoMsaa) {
-      this.sceneRTNoMsaa = new THREE.WebGLRenderTarget(this.width, this.height, {
-        type: THREE.HalfFloatType,
-        format: THREE.RGBAFormat,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        depthBuffer: true,
-        stencilBuffer: false,
-        samples: 0,
-      });
-    }
+  private ensureAccumRT(): THREE.WebGLRenderTarget {
     if (!this.accumRT) {
       this.accumRT = new THREE.WebGLRenderTarget(this.width, this.height, {
-        type: THREE.HalfFloatType,
+        type: this.rtType,
         format: THREE.RGBAFormat,
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
@@ -828,10 +979,43 @@ export class SliceSceneRenderer {
         samples: 0,
       });
     }
-    return { sceneRT: this.sceneRTNoMsaa, accumRT: this.accumRT };
+    return this.accumRT;
   }
 
-  private applyState(state: TimelineState, subpixelJitter: readonly [number, number]): void {
+  private ensureHandRT(): THREE.WebGLRenderTarget {
+    if (!this.handRT) {
+      this.handRT = new THREE.WebGLRenderTarget(this.width, this.height, {
+        type: this.rtType,
+        format: THREE.RGBAFormat,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+        samples: 0,
+      });
+    }
+    return this.handRT;
+  }
+
+  private ensureMultiSampleTargets(): {
+    sceneRT: THREE.WebGLRenderTarget;
+    accumRT: THREE.WebGLRenderTarget;
+  } {
+    if (!this.sceneRTNoMsaa) {
+      this.sceneRTNoMsaa = new THREE.WebGLRenderTarget(this.width, this.height, {
+        type: this.rtType,
+        format: THREE.RGBAFormat,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: true,
+        stencilBuffer: false,
+        samples: 0,
+      });
+    }
+    return { sceneRT: this.sceneRTNoMsaa, accumRT: this.ensureAccumRT() };
+  }
+
+  private applySlabAndShadowState(state: TimelineState): void {
     const texBefore =
       this.pyramid.textures.get(state.texBeforeKey) ??
       this.pyramid.textures.get('1x1')!;
@@ -876,6 +1060,36 @@ export class SliceSceneRenderer {
     // Rotate 3D slab group smoothly during 90° board-turn transitions!
     this.slabGroup.rotation.y = state.boardRotY;
 
+    const isKnifeOnly = this.handStyle === 'real-knife';
+    const totalRotY = state.knife.rotY + state.knife.yawDrift;
+    const sinY = Math.sin(totalRotY);
+    const cosY = Math.cos(totalRotY);
+    const centerWorldX = state.knife.x + sinY * state.knife.drawOffset;
+    const centerWorldZ = state.knife.z + cosY * state.knife.drawOffset;
+    const effectiveShadowY = state.knife.y + Math.max(0, -state.knife.pitch) * 1.15;
+
+    this.slabUniforms.uKnifePos.value.set(centerWorldX, effectiveShadowY, centerWorldZ);
+    this.slabUniforms.uKnifeRotCS.value.set(cosY, sinY);
+    this.slabUniforms.uKnifeVisible.value = state.knife.visible ? 1 : 0;
+    this.slabUniforms.uWristBend.value = isKnifeOnly ? 0 : state.knife.deform.wristBend;
+    this.slabUniforms.uForearmLag.value = isKnifeOnly ? 0 : state.knife.deform.forearmLag;
+
+    const lh = state.leftHand;
+    const hasLeftTex = this.leftHandRig.uniforms.uHasHandMap.value > 0.5;
+    const showLeft = !isKnifeOnly && this.enableLeftHand && lh.visible && lh.opacity > 0.01 && hasLeftTex;
+    if (showLeft) {
+      this.slabUniforms.uLeftHandPos.value.set(lh.x, lh.y, lh.z);
+      this.slabUniforms.uLeftHandRotCS.value.set(Math.cos(lh.rotY), Math.sin(lh.rotY));
+      this.slabUniforms.uLeftHandVisible.value = lh.opacity;
+    } else {
+      this.slabUniforms.uLeftHandVisible.value = 0;
+    }
+  }
+
+  private applyHandsAndCameraState(
+    state: TimelineState,
+    subpixelJitter: readonly [number, number],
+  ): { showRight: boolean; showLeft: boolean } {
     // Dual-pivot 6-DOF transform + GPU 4-zone soft anatomical deformation
     const totalRotY = state.knife.rotY + state.knife.yawDrift;
     const sinY = Math.sin(totalRotY);
@@ -885,42 +1099,36 @@ export class SliceSceneRenderer {
     const pivotWorldX = state.knife.x + sinY * localPivotZ;
     const pivotWorldZ = state.knife.z + cosY * localPivotZ;
 
+    const showRight = state.knife.visible && this.handRig.uniforms.uHasHandMap.value > 0.5;
     this.handRig.pivotGroup.visible = state.knife.visible;
-    this.handRig.pivotGroup.position.set(pivotWorldX, state.knife.y, pivotWorldZ);
-    this.handRig.pivotGroup.rotation.set(state.knife.pitch, totalRotY, state.knife.roll, 'YXZ');
-    this.handRig.offsetGroup.position.set(0, 0, -state.knife.pivotZ);
+    if (state.knife.visible) {
+      this.handRig.pivotGroup.position.set(pivotWorldX, state.knife.y, pivotWorldZ);
+      this.handRig.pivotGroup.rotation.set(state.knife.pitch, totalRotY, state.knife.roll, 'YXZ');
+      this.handRig.offsetGroup.position.set(0, 0, -state.knife.pivotZ);
+
+      const isKnifeOnly = this.handStyle === 'real-knife';
+      const wristBend = isKnifeOnly ? 0 : state.knife.deform.wristBend;
+      const forearmLag = isKnifeOnly ? 0 : state.knife.deform.forearmLag;
+      const indexPress = isKnifeOnly ? 0 : state.knife.deform.indexPress;
+      const gripTension = isKnifeOnly ? 0 : state.knife.deform.gripTension;
+
+      const liftHeight =
+        Math.max(0, state.knife.y - SLAB_HEIGHT) + Math.max(0, -state.knife.pitch) * 0.9;
+      this.handRig.uniforms.uLiftHeight.value = liftHeight;
+      this.handRig.uniforms.uPitch.value = state.knife.pitch;
+      this.handRig.uniforms.uRoll.value = state.knife.roll;
+      this.handRig.uniforms.uWristBend.value = wristBend;
+      this.handRig.uniforms.uForearmLag.value = forearmLag;
+      this.handRig.uniforms.uIndexPress.value = indexPress;
+      this.handRig.uniforms.uGripTension.value = gripTension;
+      this.handRig.uniforms.uFlickFlash.value = state.knife.deform.flickFlash;
+    }
 
     const isKnifeOnly = this.handStyle === 'real-knife';
-    const wristBend = isKnifeOnly ? 0 : state.knife.deform.wristBend;
-    const forearmLag = isKnifeOnly ? 0 : state.knife.deform.forearmLag;
-    const indexPress = isKnifeOnly ? 0 : state.knife.deform.indexPress;
-    const gripTension = isKnifeOnly ? 0 : state.knife.deform.gripTension;
-
-    const liftHeight = Math.max(0, state.knife.y - SLAB_HEIGHT) + Math.max(0, -state.knife.pitch) * 0.9;
-    this.handRig.uniforms.uLiftHeight.value = liftHeight;
-    this.handRig.uniforms.uPitch.value = state.knife.pitch;
-    this.handRig.uniforms.uRoll.value = state.knife.roll;
-    this.handRig.uniforms.uWristBend.value = wristBend;
-    this.handRig.uniforms.uForearmLag.value = forearmLag;
-    this.handRig.uniforms.uIndexPress.value = indexPress;
-    this.handRig.uniforms.uGripTension.value = gripTension;
-    this.handRig.uniforms.uFlickFlash.value = state.knife.deform.flickFlash;
-
-    // Sync world knife/hand center & bent arm parameters into shared shadow shaders
-    const centerWorldX = state.knife.x + sinY * state.knife.drawOffset;
-    const centerWorldZ = state.knife.z + cosY * state.knife.drawOffset;
-    const effectiveShadowY = state.knife.y + Math.max(0, -state.knife.pitch) * 1.15;
-
-    this.slabUniforms.uKnifePos.value.set(centerWorldX, effectiveShadowY, centerWorldZ);
-    this.slabUniforms.uKnifeRotCS.value.set(cosY, sinY);
-    this.slabUniforms.uKnifeVisible.value = state.knife.visible ? 1 : 0;
-    this.slabUniforms.uWristBend.value = wristBend;
-    this.slabUniforms.uForearmLag.value = forearmLag;
-
-    // Left stabilizing hand rig & synchronized shadow
     const lh = state.leftHand;
     const hasLeftTex = this.leftHandRig.uniforms.uHasHandMap.value > 0.5;
-    const showLeft = !isKnifeOnly && this.enableLeftHand && lh.visible && lh.opacity > 0.01 && hasLeftTex;
+    const showLeft =
+      !isKnifeOnly && this.enableLeftHand && lh.visible && lh.opacity > 0.01 && hasLeftTex;
     this.leftHandRig.group.visible = showLeft;
     if (showLeft) {
       this.leftHandRig.group.position.set(lh.x, lh.y, lh.z);
@@ -929,11 +1137,6 @@ export class SliceSceneRenderer {
       this.leftHandRig.uniforms.uOpacity.value = lh.opacity;
       this.leftHandRig.uniforms.uPinch.value = lh.pinch;
       this.leftHandRig.uniforms.uWristBend.value = lh.wristBend;
-      this.slabUniforms.uLeftHandPos.value.set(lh.x, lh.y, lh.z);
-      this.slabUniforms.uLeftHandRotCS.value.set(Math.cos(lh.rotY), Math.sin(lh.rotY));
-      this.slabUniforms.uLeftHandVisible.value = lh.opacity;
-    } else {
-      this.slabUniforms.uLeftHandVisible.value = 0;
     }
 
     // Camera framing: 1:1 frames both hands & slab naturally; 9:16 full portrait
@@ -961,10 +1164,79 @@ export class SliceSceneRenderer {
       this.camera.clearViewOffset();
     }
     this.camera.updateMatrixWorld();
+
+    return { showRight, showLeft };
+  }
+
+  private applyState(state: TimelineState, subpixelJitter: readonly [number, number]): void {
+    this.applySlabAndShadowState(state);
+    this.applyHandsAndCameraState(state, subpixelJitter);
+  }
+
+  private handsOverlapForPose(
+    knifeVisible: boolean,
+    knifeX: number,
+    knifeZ: number,
+    knifeRotY: number,
+    knifeDrawOffset: number,
+    leftVisible: boolean,
+    leftX: number,
+    leftZ: number,
+    leftRotY: number,
+  ): boolean {
+    if (!knifeVisible || !leftVisible) return false;
+    const centerX = knifeX + Math.sin(knifeRotY) * knifeDrawOffset;
+    const centerZ = knifeZ + Math.cos(knifeRotY) * knifeDrawOffset;
+    projectLocalBoundsToWorldAabb(
+      this.handRig.getLocalBounds(),
+      centerX,
+      centerZ,
+      knifeRotY,
+      0.22,
+      this.rightAabbTmp,
+    );
+    projectLocalBoundsToWorldAabb(
+      this.leftHandRig.getLocalBounds(),
+      leftX,
+      leftZ,
+      leftRotY,
+      0.18,
+      this.leftAabbTmp,
+    );
+    return (
+      this.rightAabbTmp[0] <= this.leftAabbTmp[1] &&
+      this.rightAabbTmp[1] >= this.leftAabbTmp[0] &&
+      this.rightAabbTmp[2] <= this.leftAabbTmp[3] &&
+      this.rightAabbTmp[3] >= this.leftAabbTmp[2]
+    );
+  }
+
+  private configureHandDirectAccum(weight: number | null): void {
+    const mats = [this.handRig.material, this.leftHandRig.material];
+    const uniforms = [this.handRig.uniforms, this.leftHandRig.uniforms];
+    if (weight !== null) {
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        m.blending = THREE.CustomBlending;
+        m.blendEquation = THREE.AddEquation;
+        m.blendSrc = THREE.OneFactor;
+        m.blendDst = THREE.OneFactor;
+        m.blendEquationAlpha = THREE.AddEquation;
+        m.blendSrcAlpha = THREE.OneFactor;
+        m.blendDstAlpha = THREE.OneFactor;
+        uniforms[i].uPremultWeight.value = weight;
+      }
+    } else {
+      for (let i = 0; i < mats.length; i++) {
+        mats[i].blending = THREE.NormalBlending;
+        uniforms[i].uPremultWeight.value = 0;
+      }
+    }
   }
 
   private renderSinglePass(state: TimelineState): void {
     const sceneRT = this.ensureSceneRTMsaa();
+    this.slabUniforms.uTemporalShadow.value = 0;
     this.applyState(state, JITTER_1[0]);
     this.renderer.setRenderTarget(sceneRT);
     this.renderer.clear(true, true, false);
@@ -974,6 +1246,210 @@ export class SliceSceneRenderer {
     this.quadMesh.material = this.presentMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCam);
+  }
+
+  /**
+   * Two-layer split motion-blur pass for stationary-board frames (~88% of video):
+   * renders expensive slab + table ONCE (with 2x MSAA + 3-tap temporal soft shadow),
+   * then accumulates ONLY the fast-moving foreground hand(s) across N shutter samples.
+   * Uses zero-copy direct premultiplied accumulation whenever hands do not overlap.
+   */
+  private renderSplitMotionBlurPass(
+    schedule: TimelineSchedule,
+    t: number,
+    sMid: TimelineState,
+    probeA: ShutterMotionProbe,
+    probeB: ShutterMotionProbe,
+    effectiveSamples: number,
+    shutterDuration: number,
+    pixelSpan: number,
+    evalOpts: EvaluateTimelineOptions,
+  ): void {
+    const bgRT = this.ensureSceneRTMsaa();
+    const handAccumRT = this.ensureAccumRT();
+    const weight = 1.0 / effectiveSamples;
+    const jitterTable = getJitterTable(effectiveSamples);
+
+    const savedBg = this.scene.background;
+
+    try {
+      // 1. Background pass (1x): render slab + tabletop with optional 3-tap temporal soft shadow
+      this.applySlabAndShadowState(sMid);
+      this.applyHandsAndCameraState(sMid, JITTER_1[0]);
+
+      if (pixelSpan > 6.0) {
+        this.slabUniforms.uTemporalShadow.value = 1;
+        if (probeA.knifeVisible) {
+          const rotA = probeA.knifeRotY + probeA.knifeYawDrift;
+          const sinA = Math.sin(rotA);
+          const cosA = Math.cos(rotA);
+          this.slabUniforms.uKnifePosA.value.set(
+            probeA.knifeX + sinA * probeA.knifeDrawOffset,
+            probeA.knifeY + Math.max(0, -probeA.knifePitch) * 1.15,
+            probeA.knifeZ + cosA * probeA.knifeDrawOffset,
+          );
+          this.slabUniforms.uKnifeRotCSA.value.set(cosA, sinA);
+        } else {
+          this.slabUniforms.uKnifePosA.value.copy(this.slabUniforms.uKnifePos.value);
+          this.slabUniforms.uKnifeRotCSA.value.copy(this.slabUniforms.uKnifeRotCS.value);
+        }
+        if (probeB.knifeVisible) {
+          const rotB = probeB.knifeRotY + probeB.knifeYawDrift;
+          const sinB = Math.sin(rotB);
+          const cosB = Math.cos(rotB);
+          this.slabUniforms.uKnifePosB.value.set(
+            probeB.knifeX + sinB * probeB.knifeDrawOffset,
+            probeB.knifeY + Math.max(0, -probeB.knifePitch) * 1.15,
+            probeB.knifeZ + cosB * probeB.knifeDrawOffset,
+          );
+          this.slabUniforms.uKnifeRotCSB.value.set(cosB, sinB);
+        } else {
+          this.slabUniforms.uKnifePosB.value.copy(this.slabUniforms.uKnifePos.value);
+          this.slabUniforms.uKnifeRotCSB.value.copy(this.slabUniforms.uKnifeRotCS.value);
+        }
+
+        if (probeA.leftVisible) {
+          this.slabUniforms.uLeftHandPosA.value.set(probeA.leftX, probeA.leftY, probeA.leftZ);
+          this.slabUniforms.uLeftHandRotCSA.value.set(
+            Math.cos(probeA.leftRotY),
+            Math.sin(probeA.leftRotY),
+          );
+        } else {
+          this.slabUniforms.uLeftHandPosA.value.copy(this.slabUniforms.uLeftHandPos.value);
+          this.slabUniforms.uLeftHandRotCSA.value.copy(this.slabUniforms.uLeftHandRotCS.value);
+        }
+        if (probeB.leftVisible) {
+          this.slabUniforms.uLeftHandPosB.value.set(probeB.leftX, probeB.leftY, probeB.leftZ);
+          this.slabUniforms.uLeftHandRotCSB.value.set(
+            Math.cos(probeB.leftRotY),
+            Math.sin(probeB.leftRotY),
+          );
+        } else {
+          this.slabUniforms.uLeftHandPosB.value.copy(this.slabUniforms.uLeftHandPos.value);
+          this.slabUniforms.uLeftHandRotCSB.value.copy(this.slabUniforms.uLeftHandRotCS.value);
+        }
+      } else {
+        this.slabUniforms.uTemporalShadow.value = 0;
+      }
+
+      this.handRig.pivotGroup.visible = false;
+      this.leftHandRig.group.visible = false;
+      this.slabGroup.visible = true;
+      this.tableMesh.visible = true;
+      this.scene.background = savedBg;
+
+      this.renderer.setRenderTarget(bgRT);
+      this.renderer.clear(true, true, false);
+      this.renderer.render(this.scene, this.camera);
+
+      // 2. Foreground hands pass (N x): hide background and skip depth buffer completely
+      this.slabGroup.visible = false;
+      this.tableMesh.visible = false;
+      this.scene.background = null;
+
+      const isKnifeOnly = this.handStyle === 'real-knife';
+      const canShowLeft =
+        !isKnifeOnly && this.enableLeftHand && this.leftHandRig.uniforms.uHasHandMap.value > 0.5;
+      const mayOverlap =
+        canShowLeft &&
+        (this.handsOverlapForPose(
+          probeA.knifeVisible,
+          probeA.knifeX,
+          probeA.knifeZ,
+          probeA.knifeRotY + probeA.knifeYawDrift,
+          probeA.knifeDrawOffset,
+          probeA.leftVisible,
+          probeA.leftX,
+          probeA.leftZ,
+          probeA.leftRotY,
+        ) ||
+          this.handsOverlapForPose(
+            sMid.knife.visible,
+            sMid.knife.x,
+            sMid.knife.z,
+            sMid.knife.rotY + sMid.knife.yawDrift,
+            sMid.knife.drawOffset,
+            sMid.leftHand.visible && sMid.leftHand.opacity > 0.01,
+            sMid.leftHand.x,
+            sMid.leftHand.z,
+            sMid.leftHand.rotY,
+          ) ||
+          this.handsOverlapForPose(
+            probeB.knifeVisible,
+            probeB.knifeX,
+            probeB.knifeZ,
+            probeB.knifeRotY + probeB.knifeYawDrift,
+            probeB.knifeDrawOffset,
+            probeB.leftVisible,
+            probeB.leftX,
+            probeB.leftZ,
+            probeB.leftRotY,
+          ));
+
+      this.renderer.setClearColor(0x000000, 0);
+
+      if (!mayOverlap) {
+        // Fast path: render hand(s) directly into handAccumRT with premultiplied additive weight
+        // (eliminates intermediate handRT + all N fullscreen accumulation bandwidth passes!)
+        this.renderer.setRenderTarget(handAccumRT);
+        this.renderer.clear(true, false, false);
+        this.configureHandDirectAccum(weight);
+
+        for (let k = 0; k < effectiveSamples; k++) {
+          const frac = (k + 0.5) / effectiveSamples - 0.5;
+          const sampleT = Math.max(0, Math.min(schedule.duration, t + frac * shutterDuration));
+          const sampleState = evaluateTimeline(schedule, sampleT, evalOpts);
+          const jitter = jitterTable[k % jitterTable.length];
+
+          const { showRight, showLeft } = this.applyHandsAndCameraState(sampleState, jitter);
+          if (showRight || showLeft) {
+            this.renderer.render(this.scene, this.camera);
+          }
+        }
+      } else {
+        // Exact overlap path: composite left -> right per sample into handRT, then accumulate RGBA
+        const handRT = this.ensureHandRT();
+        this.configureHandDirectAccum(null);
+
+        for (let k = 0; k < effectiveSamples; k++) {
+          const frac = (k + 0.5) / effectiveSamples - 0.5;
+          const sampleT = Math.max(0, Math.min(schedule.duration, t + frac * shutterDuration));
+          const sampleState = evaluateTimeline(schedule, sampleT, evalOpts);
+          const jitter = jitterTable[k % jitterTable.length];
+
+          this.applyHandsAndCameraState(sampleState, jitter);
+
+          this.renderer.setRenderTarget(handRT);
+          this.renderer.clear(true, false, false);
+          this.renderer.render(this.scene, this.camera);
+
+          if (k === 0) {
+            this.accumRgbaMat.blending = THREE.NoBlending;
+          } else if (k === 1) {
+            this.accumRgbaMat.blending = THREE.CustomBlending;
+          }
+          this.accumRgbaMat.uniforms.uSource.value = handRT.texture;
+          this.accumRgbaMat.uniforms.uWeight.value = weight;
+          this.quadMesh.material = this.accumRgbaMat;
+          this.renderer.setRenderTarget(handAccumRT);
+          this.renderer.render(this.quadScene, this.quadCam);
+        }
+      }
+
+      // 3. Single combined composite + tonemap + sRGB present pass
+      this.presentCompositeMat.uniforms.uBg.value = bgRT.texture;
+      this.presentCompositeMat.uniforms.uHandAccum.value = handAccumRT.texture;
+      this.quadMesh.material = this.presentCompositeMat;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.quadScene, this.quadCam);
+    } finally {
+      this.configureHandDirectAccum(null);
+      this.slabUniforms.uTemporalShadow.value = 0;
+      this.slabGroup.visible = true;
+      this.tableMesh.visible = true;
+      this.scene.background = savedBg;
+      this.renderer.setClearColor(0x000000, 1);
+    }
   }
 
   private renderMultiSamplePass(
@@ -986,6 +1462,7 @@ export class SliceSceneRenderer {
     const { sceneRT, accumRT } = this.ensureMultiSampleTargets();
     const weight = 1.0 / effectiveSamples;
     const jitterTable = getJitterTable(effectiveSamples);
+    this.slabUniforms.uTemporalShadow.value = 0;
 
     for (let k = 0; k < effectiveSamples; k++) {
       const frac = (k + 0.5) / effectiveSamples - 0.5;
@@ -1021,8 +1498,9 @@ export class SliceSceneRenderer {
 
   /**
    * Nyquist motion-adaptive export renderer:
-   * Measures real screen-space displacement across the shutter interval [t - s/2, t, t + s/2]
-   * and dynamically scales temporal samples (1 / 2 / 4 / 8 up to requested) with zero-mean SSAA.
+   * Measures real screen-space displacement across the shutter interval [t - s/2, t, t + s/2],
+   * dynamically scales temporal samples (1 / 2 / 4 / 8 up to requested), and routes stationary-board
+   * frames through the two-layer split motion-blur fast path.
    */
   renderExportFrame(
     schedule: TimelineSchedule,
@@ -1031,7 +1509,10 @@ export class SliceSceneRenderer {
     fps = 60,
   ): number {
     if (this.disposed) return 0;
-    const evalOpts = this.getEvalOptions();
+    const evalOpts: EvaluateTimelineOptions = {
+      ...this.getEvalOptions(),
+      skipStageLabel: true,
+    };
 
     if (requestedSamples <= 1) {
       const state = evaluateTimeline(schedule, t, evalOpts);
@@ -1044,40 +1525,37 @@ export class SliceSceneRenderer {
     const tA = Math.max(0, t - halfShutter);
     const tB = Math.min(schedule.duration, t + halfShutter);
 
-    // 3-point evaluation catches high-frequency 37.7Hz down-up chop peaks without endpoint aliasing
-    const sA = evaluateTimeline(schedule, tA, evalOpts);
+    // Lightweight 3-point probe avoids 2 extra full timeline evaluations per frame
+    const probeA = evaluateShutterProbe(schedule, tA, evalOpts);
     const sMid = evaluateTimeline(schedule, t, evalOpts);
-    const sB = evaluateTimeline(schedule, tB, evalOpts);
+    const probeB = evaluateShutterProbe(schedule, tB, evalOpts);
 
     const worldTravel =
-      computeShutterMotionWorld(sA, sMid) + computeShutterMotionWorld(sMid, sB);
+      computeShutterMotionFromProbe(probeA, sMid) +
+      computeShutterMotionFromProbe(probeB, sMid);
     const baseDist = this.aspectRatio === '9:16' ? 17.6 : 11.45;
     const pxPerUnit = (this.height * sMid.camera.zoomScale) / (2 * baseDist * TAN_HALF_FOV);
     const pixelSpan = worldTravel * pxPerUnit;
 
     const maxDim = Math.max(sMid.colsAfter, sMid.rowsAfter);
+    const boardMoving =
+      Math.abs(probeA.boardRotY - sMid.boardRotY) >= 1e-4 ||
+      Math.abs(probeB.boardRotY - sMid.boardRotY) >= 1e-4;
     const handsInvisible =
-      !sA.knife.visible &&
+      !probeA.knifeVisible &&
       !sMid.knife.visible &&
-      !sB.knife.visible &&
-      !sA.leftHand.visible &&
-      !sMid.leftHand.visible &&
-      !sB.leftHand.visible;
+      !probeB.knifeVisible &&
+      !probeA.leftVisible &&
+      !(sMid.leftHand.visible && sMid.leftHand.opacity > 0.01) &&
+      !probeB.leftVisible;
 
     let effectiveSamples: number;
-    if (handsInvisible && Math.abs(sA.boardRotY - sB.boardRotY) < 1e-4) {
-      // Static outro showcase: 4x RGSS on ultra-dense 256x256 hero finish, 2x on 128, 1x otherwise
-      effectiveSamples =
-        maxDim >= 256
-          ? Math.min(requestedSamples, 4)
-          : maxDim >= 128
-            ? Math.min(requestedSamples, 2)
-            : 1;
+    if (handsInvisible && !boardMoving) {
+      // Analytical Binomial-Tent + 2x MSAA keep <=128 static outros razor-clean at 1x;
+      // reserve 2x RGSS only for ultra-dense 256x256 hero finish.
+      effectiveSamples = maxDim >= 256 ? Math.min(requestedSamples, 2) : 1;
     } else {
-      // Calibrated Nyquist thresholds for true screen-projected shutter displacement:
-      // 2x RGSS saturates hardware VideoToolbox (~75 fps) and stays silky up to ~9.5px travel;
-      // fast chops, sweeps & 90-deg board turns smoothly step up to full 4x / 8x trails.
-      const minFloor = maxDim >= 128 ? 2 : 1;
+      const minFloor = maxDim >= 256 ? 2 : 1;
       if (pixelSpan < 1.5) {
         effectiveSamples = Math.min(requestedSamples, minFloor);
       } else if (pixelSpan < 9.5) {
@@ -1092,6 +1570,21 @@ export class SliceSceneRenderer {
     if (effectiveSamples <= 1) {
       this.renderSinglePass(sMid);
       return 1;
+    }
+
+    if (!boardMoving && !handsInvisible) {
+      this.renderSplitMotionBlurPass(
+        schedule,
+        t,
+        sMid,
+        probeA,
+        probeB,
+        effectiveSamples,
+        shutterDuration,
+        pixelSpan,
+        evalOpts,
+      );
+      return effectiveSamples;
     }
 
     this.renderMultiSamplePass(schedule, t, effectiveSamples, shutterDuration, evalOpts);
@@ -1140,7 +1633,9 @@ export class SliceSceneRenderer {
     this.leftHandRig.dispose();
     this.quadMesh.geometry.dispose();
     this.accumMat.dispose();
+    this.accumRgbaMat.dispose();
     this.presentMat.dispose();
+    this.presentCompositeMat.dispose();
     this.scene.traverse((obj) => {
       if (
         obj instanceof THREE.Mesh &&
