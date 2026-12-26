@@ -55,6 +55,12 @@ export const MOTION_PRESETS: readonly MotionPresetMeta[] = [
     shortLabel: '斜刃轻划',
     desc: '刀身侧倾 14° 斜刃入刀，刃尖渐进划切挑腕收尾',
   },
+  {
+    id: 'push-slice',
+    label: '前推直切',
+    shortLabel: '前推直切',
+    desc: '贴近端蓄势前推滑切，切缝由近及远顺刃破开',
+  },
 ];
 
 export interface EvaluateTimelineOptions {
@@ -140,6 +146,8 @@ function getMaterialStickiness(material: MaterialStyle): number {
       return 0.05;
     case 'metallic-candy':
       return 0.04;
+    case 'jade-stone':
+      return 0.10;
     default:
       return 0.35;
   }
@@ -398,16 +406,20 @@ function computeSliceZipDelay(
   if (pass.numCuts === 1) {
     const dur = Math.max(0.15, pass.endTime - pass.firstCutTime);
     if (style === 'draw-slice' || style === 'score-glide') desired = Math.min(0.32, dur * 0.52);
+    else if (style === 'push-slice') desired = Math.min(0.28, dur * 0.48);
     else if (style === 'rock-chop') desired = Math.min(0.20, dur * 0.34);
     else desired = Math.min(0.06, dur * 0.12);
   } else if (!pass.isSweepMode) {
     const slot = pass.cutInterval;
     if (style === 'draw-slice' || style === 'score-glide') desired = Math.min(0.24, slot * 0.38);
+    else if (style === 'push-slice') desired = Math.min(0.22, slot * 0.36);
     else if (style === 'rock-chop') desired = Math.min(0.15, slot * 0.25);
     else desired = Math.min(0.05, slot * 0.10);
   } else {
     if (style === 'draw-slice' || style === 'score-glide') {
       desired = Math.min(0.075, pass.cutInterval * 1.15);
+    } else if (style === 'push-slice') {
+      desired = Math.min(0.065, pass.cutInterval * 1.05);
     } else if (style === 'rock-chop') {
       desired = Math.min(0.045, pass.cutInterval * 0.75);
     } else {
@@ -544,6 +556,75 @@ function evaluateKnifeInPass(
           roll = lerp(baseRoll, 0.09, Math.sin(l * Math.PI));
           indexPress = Math.max(0, 0.22 * (1 - l * 1.6));
           gripTension = lerp(0.35, 0.18, l);
+        }
+      }
+    } else if (style === 'push-slice') {
+      // Japanese Oshikiri push-cut: tuck near-side (+Z), lean spine forward, glide decisively (+Z -> -Z)
+      const nearStart = 0.64;
+      const farEnd = -0.82;
+      if (t <= pass.firstCutTime) {
+        const u = clamp((t - pass.startTime) / preDur, 0, 1);
+        if (u < 0.46) {
+          const a = easeInOutCubic(u / 0.46);
+          y = lerp(restY, restY + 0.05, Math.sin(a * Math.PI));
+          drawOffset = lerp(0.05, nearStart, a);
+          pitch = lerp(-0.04, 0.09, a);
+          roll = -0.02 * a;
+          indexPress = 0.20 * a;
+        } else if (u < 0.68 && humanizeGain > 0.01) {
+          const am = (u - 0.46) / 0.22;
+          coord = Math.sin(am * Math.PI * 2) * (1 - am) * 0.036 * humanizeGain;
+          y = lerp(restY, SLAB_HEIGHT + 0.14, easeInOutCubic(am));
+          drawOffset = nearStart;
+          pitch = lerp(0.09, 0.07, am);
+          roll = -0.02 + Math.sin(am * Math.PI) * 0.02 * humanizeGain;
+          indexPress = lerp(0.20, 0.52, am);
+          gripTension = lerp(0.32, 0.68, am);
+        } else {
+          const dStart = humanizeGain > 0.01 ? 0.68 : 0.56;
+          const d = clamp((u - dStart) / (1 - dStart), 0, 1);
+          const snap = Math.pow(d, 2.5);
+          const startY = humanizeGain > 0.01 ? SLAB_HEIGHT + 0.14 : restY;
+          y = lerp(startY, strikeY, snap);
+          drawOffset = nearStart;
+          pitch = lerp(0.07, 0.05, snap);
+          roll = -0.015;
+          indexPress = lerp(0.52, 0.94, snap);
+          gripTension = lerp(0.68, 0.92, snap);
+        }
+      } else {
+        const u = clamp((t - pass.firstCutTime) / postDur, 0, 1);
+        const stickWindow = 0.085 * stickyAmt * humanizeGain;
+        const pushEnd = 0.60;
+        const stickEnd = pushEnd + stickWindow;
+
+        if (u < pushEnd) {
+          const p = u / pushEnd;
+          const pushE = easeInOutCubic(p);
+          y = strikeY;
+          drawOffset = lerp(nearStart, farEnd, pushE);
+          pitch = lerp(0.05, -0.05, pushE);
+          roll = -0.015 * (1 - pushE);
+          impactEnergy = p < 0.22 ? Math.exp(-p * 16) * 0.72 : 0.16 * Math.sin(p * Math.PI);
+          indexPress = 0.90 + 0.10 * Math.sin(p * Math.PI);
+          gripTension = 0.94;
+        } else if (u < stickEnd) {
+          const st = (u - pushEnd) / Math.max(0.001, stickWindow);
+          y = strikeY + 0.06 * st * st;
+          drawOffset = farEnd - 0.03 * Math.sin(st * Math.PI) * stickyAmt;
+          pitch = lerp(-0.05, -0.09, st);
+          roll = -0.065 * stickyAmt * Math.sin(st * Math.PI * 2);
+          indexPress = lerp(0.85, 0.22, st);
+          gripTension = lerp(0.86, 0.34, st);
+        } else {
+          const l = clamp((u - stickEnd) / Math.max(0.001, 1 - stickEnd), 0, 1);
+          const lift = 1 - Math.pow(1 - l, 2.3);
+          y = lerp(strikeY + (stickWindow > 0 ? 0.06 : 0), restY, lift);
+          drawOffset = lerp(farEnd, 0.14, easeInOutCubic(l));
+          pitch = lerp(-0.05, -0.14, Math.sin(l * Math.PI));
+          roll = -0.08 * Math.sin(l * Math.PI);
+          indexPress = Math.max(0, 0.22 * (1 - l * 1.6));
+          gripTension = lerp(0.34, 0.18, l);
         }
       }
     } else if (style === 'rock-chop') {
@@ -747,6 +828,70 @@ function evaluateKnifeInPass(
         gripTension = lerp(0.35, 0.22, l);
       }
       y = strikeY + (y - strikeY) * densityScale * hVar;
+    } else if (style === 'push-slice') {
+      const nearStart = 0.56 * densityScale;
+      const farEnd = -0.68 * densityScale;
+      const stickTail = 0.06 * stickyAmt * humanizeGain * densityScale;
+
+      if (f < 0.28) {
+        const u = f / 0.28;
+        coord = lerp(prevCoord, targetCoord, easeInOutCubic(u));
+        y = lerp(restY * 0.85, restY * 0.96, Math.sin(u * Math.PI));
+        drawOffset = lerp(farEnd * 0.35, nearStart, easeInOutCubic(u));
+        pitch = 0.08 * densityScale;
+        roll = moveDir * (isV || useBoardTurnH ? -1 : 1) * 0.075 * Math.sin(u * Math.PI);
+        yawDrift = yawSeed * Math.sin(u * Math.PI);
+        indexPress = 0.20;
+        gripTension = 0.32;
+      } else if (f < 0.48) {
+        const d = (f - 0.28) / 0.20;
+        if (idx === 0 && d < 0.45 && humanizeGain > 0.01) {
+          const am = d / 0.45;
+          coord = targetCoord + Math.sin(am * Math.PI * 2) * (1 - am) * 0.030 * humanizeGain;
+          y = lerp(restY * 0.85, SLAB_HEIGHT + 0.14, easeInOutCubic(am));
+          indexPress = lerp(0.20, 0.52, am);
+        } else {
+          coord = targetCoord;
+          const pStart = idx === 0 && humanizeGain > 0.01 ? 0.45 : 0;
+          const sn = Math.pow(clamp((d - pStart) / (1 - pStart), 0, 1), 2.4);
+          const yFrom = idx === 0 && humanizeGain > 0.01 ? SLAB_HEIGHT + 0.14 : restY * 0.85;
+          y = lerp(yFrom, strikeY, sn);
+          indexPress = lerp(0.52, 0.94, sn);
+        }
+        drawOffset = nearStart;
+        pitch = lerp(0.08, 0.05, d) * densityScale;
+        roll = -0.015;
+        gripTension = lerp(0.42, 0.90, d);
+      } else if (f < 0.78) {
+        coord = targetCoord;
+        const p = (f - 0.48) / 0.30;
+        const e = easeInOutCubic(p);
+        y = strikeY;
+        drawOffset = lerp(nearStart, farEnd, e);
+        pitch = lerp(0.05, -0.05, e) * densityScale;
+        roll = -0.015 * (1 - e);
+        impactEnergy = p < 0.25 ? Math.exp(-p * 14) * 0.62 : 0;
+        indexPress = 0.90 + 0.10 * Math.sin(p * Math.PI);
+        gripTension = 0.94;
+      } else if (f < 0.78 + stickTail) {
+        coord = targetCoord;
+        const st = (f - 0.78) / Math.max(0.001, stickTail);
+        y = strikeY + 0.048 * st * st;
+        drawOffset = farEnd - 0.022 * Math.sin(st * Math.PI) * stickyAmt;
+        roll = -0.06 * stickyAmt * Math.sin(st * Math.PI * 2);
+        indexPress = lerp(0.82, 0.22, st);
+        gripTension = lerp(0.84, 0.34, st);
+      } else {
+        coord = targetCoord;
+        const l = clamp((f - (0.78 + stickTail)) / Math.max(0.001, 0.22 - stickTail), 0, 1);
+        y = lerp(strikeY + (stickTail > 0 ? 0.048 : 0), restY * 0.85, 1 - Math.pow(1 - l, 2.3));
+        drawOffset = lerp(farEnd, farEnd * 0.35, l);
+        pitch = -0.11 * Math.sin(l * Math.PI);
+        roll = -0.065 * Math.sin(l * Math.PI);
+        indexPress = Math.max(0, 0.22 * (1 - l * 1.5));
+        gripTension = lerp(0.34, 0.22, l);
+      }
+      y = strikeY + (y - strikeY) * densityScale * hVar;
     } else if (style === 'rock-chop') {
       pivotZ = -2.05;
       const rockAng = -0.40 * densityScale * hVar;
@@ -906,6 +1051,12 @@ function evaluateKnifeInPass(
       drawOffset = elbowCurve + sawAmp * Math.cos(phase * Math.PI);
       roll = style === 'score-glide' ? 0.20 : sweepSign * 0.06;
       pitch = -0.06 * bounce;
+    } else if (style === 'push-slice') {
+      y = strikeY + 0.014 + bounce * baseAmp * 0.72 * beatBoost;
+      const pushAmp = pass.numCuts >= 64 ? 0.09 : pass.numCuts >= 32 ? 0.14 : 0.22;
+      drawOffset = elbowCurve - pushAmp * Math.cos(phase * Math.PI);
+      roll = sweepSign * 0.055;
+      pitch = 0.055 * (1 - bounce) - 0.04 * bounce;
     } else {
       y = strikeY + 0.018 + bounce * baseAmp * beatBoost;
       drawOffset = elbowCurve + 0.05 * Math.cos(phase * Math.PI);
@@ -1402,7 +1553,14 @@ function computeRecentImpactPulse(
   t: number,
   style: KnifeMotionStyle,
 ): number {
-  const styleWeight = style === 'press-cut' ? 1.25 : style === 'draw-slice' ? 0.72 : 0.95;
+  const styleWeight =
+    style === 'press-cut'
+      ? 1.25
+      : style === 'draw-slice'
+        ? 0.72
+        : style === 'push-slice'
+          ? 0.82
+          : 0.95;
   let bestPulse = 0;
   for (let i = 0; i < passes.length; i++) {
     const p = passes[i];
@@ -1589,7 +1747,7 @@ export function evaluateTimeline(
     isFinished,
     axis: activePass.axis,
     sweepDir: activePass.sweepDir,
-    zipDir: 1,
+    zipDir: motionStyle === 'push-slice' ? -1 : 1,
     boardRotY: raw.boardRotY,
     colsBefore: activePass.colsBefore,
     rowsBefore: activePass.rowsBefore,

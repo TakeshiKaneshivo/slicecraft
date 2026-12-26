@@ -68,11 +68,11 @@ export default function App() {
   const [customTableThumbUrl, setCustomTableThumbUrl] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Playback state
+  // Playback state (preview audio defaults to muted; 1-click speaker icon toggles playback)
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [stageLabel, setStageLabel] = useState('1×1 → 2×1');
-  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [isPreviewMuted, setIsPreviewMuted] = useState(true);
 
   // Export state
   const [isExporting, setIsExporting] = useState(false);
@@ -186,22 +186,12 @@ export default function App() {
       rebuildPyramidFromSource(portraitCanvas, null, maxGridRef.current);
     });
 
-    // Initial render + live audio controller
+    // Initial render + live audio controller (starts silently muted until user clicks speaker button)
     const audio = new LiveAudioController();
     audio.setSchedule(scheduleRef.current);
     audio.setStyle(animConfig.soundStyle);
+    audio.setPreviewMuted(true);
     audioRef.current = audio;
-
-    const handleFirstGesture = () => {
-      if (audio.isUnlocked()) return;
-      audio.unlock();
-      audio.reset(timeRef.current);
-      setAudioUnlocked(true);
-      window.removeEventListener('pointerdown', handleFirstGesture);
-      window.removeEventListener('keydown', handleFirstGesture);
-    };
-    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
-    window.addEventListener('keydown', handleFirstGesture, { passive: true });
 
     const st = sceneRenderer.renderFrame(scheduleRef.current, 0, 1, 60);
     setStageLabel(st.stageLabel);
@@ -241,8 +231,6 @@ export default function App() {
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
-      window.removeEventListener('pointerdown', handleFirstGesture);
-      window.removeEventListener('keydown', handleFirstGesture);
       audio.dispose();
       audioRef.current = null;
       sceneRenderer.dispose();
@@ -452,8 +440,6 @@ export default function App() {
   }, []);
 
   const handleAuditionSound = useCallback((style: SoundStyle) => {
-    audioRef.current?.unlock();
-    setAudioUnlocked(true);
     audioRef.current?.audition(style);
   }, []);
 
@@ -490,20 +476,27 @@ export default function App() {
   );
 
   const handleRestart = useCallback(() => {
-    audioRef.current?.unlock();
-    setAudioUnlocked(true);
     handleSeek(0);
     setIsPlaying(true);
   }, [handleSeek]);
 
   const handleToggleMute = useCallback(() => {
-    audioRef.current?.unlock();
-    setAudioUnlocked(true);
-    setAnimConfig((prev) => ({
-      ...prev,
-      soundStyle: prev.soundStyle === 'mute' ? lastSoundStyleRef.current : 'mute',
-    }));
-  }, []);
+    const currentlyMuted = isPreviewMuted || animConfig.soundStyle === 'mute';
+    if (currentlyMuted) {
+      const nextStyle =
+        animConfig.soundStyle === 'mute' ? lastSoundStyleRef.current : animConfig.soundStyle;
+      if (animConfig.soundStyle === 'mute') {
+        setAnimConfig((prev) => ({ ...prev, soundStyle: nextStyle }));
+      }
+      // Synchronous inside user click gesture -> guarantees instant Web Audio start on Safari/iOS/Chrome
+      audioRef.current?.setStyle(nextStyle);
+      audioRef.current?.setPreviewMuted(false, timeRef.current);
+      setIsPreviewMuted(false);
+    } else {
+      audioRef.current?.setPreviewMuted(true, timeRef.current);
+      setIsPreviewMuted(true);
+    }
+  }, [isPreviewMuted, animConfig.soundStyle]);
 
   const handleStartExport = useCallback(async () => {
     const sceneRenderer = rendererRef.current;
@@ -734,12 +727,9 @@ export default function App() {
               currentTime={currentTime}
               stageLabel={stageLabel}
               isPlaying={isPlaying}
-              isMuted={animConfig.soundStyle === 'mute'}
-              audioUnlocked={audioUnlocked}
+              isMuted={isPreviewMuted || animConfig.soundStyle === 'mute'}
               disabled={isExporting}
               onTogglePlay={() => {
-                audioRef.current?.unlock();
-                setAudioUnlocked(true);
                 audioRef.current?.reset(timeRef.current);
                 setIsPlaying((p) => !p);
               }}

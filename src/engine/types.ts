@@ -18,14 +18,16 @@ export type MaterialStyle =
   | 'ceramic'
   | 'clay'
   | 'kinetic-sand'
-  | 'metallic-candy';
+  | 'metallic-candy'
+  | 'jade-stone';
 export type HandStyle = 'bare-chef' | 'glove-chef' | 'real-knife';
 export type KnifeMotionStyle =
   | 'draw-slice'
   | 'rock-chop'
   | 'press-cut'
   | 'chef-tap'
-  | 'score-glide';
+  | 'score-glide'
+  | 'push-slice';
 export type HumanizeLevel = 'vivid' | 'subtle' | 'off';
 export type TurnMode = 'board-turn' | 'wrist-turn';
 export type InterludeType = 'flick' | 'inspect' | 'regrip' | 'sweep';

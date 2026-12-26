@@ -8,7 +8,6 @@ interface PlaybackBarProps {
   stageLabel: string;
   isPlaying: boolean;
   isMuted: boolean;
-  audioUnlocked: boolean;
   disabled: boolean;
   onTogglePlay: () => void;
   onRestart: () => void;
@@ -37,7 +36,6 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   stageLabel,
   isPlaying,
   isMuted,
-  audioUnlocked,
   disabled,
   onTogglePlay,
   onRestart,
@@ -106,11 +104,11 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition disabled:opacity-40 cursor-pointer ${
             isMuted
               ? 'liquid-key text-slate-400 hover:text-slate-700'
-              : audioUnlocked
-                ? 'liquid-key text-blue-700'
-                : 'liquid-key-active text-blue-700 animate-pulse'
+              : 'liquid-key-active text-blue-700'
           }`}
-          title={isMuted ? '开启切刀音效' : audioUnlocked ? '静音' : '点击解锁声音播放'}
+          title={isMuted ? '开启声音播放' : '静音'}
+          aria-label={isMuted ? '开启声音播放' : '静音'}
+          aria-pressed={!isMuted}
         >
           {isMuted ? (
             <VolumeX className="h-3.5 w-3.5" />

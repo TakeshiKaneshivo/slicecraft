@@ -149,7 +149,7 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
         </div>
       </div>
 
-      {/* 7 PBR Physical Block Materials (Balanced 4-col grid, metallic-candy spans 2) */}
+      {/* 8 PBR Physical Block Materials (Balanced 2x4 grid) */}
       <div className="space-y-1.5">
         <span className="text-xs font-medium text-slate-600 block">小方块物理质感</span>
         <div className="grid grid-cols-4 gap-1.5">
@@ -162,9 +162,9 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
                 disabled={isExporting}
                 onClick={() => onChangeMaterial(opt.id)}
                 title={`${opt.label}：${opt.desc}`}
-                className={`${opt.wide ? 'col-span-2' : ''} ${
+                className={`${
                   active ? 'liquid-key-active' : 'liquid-key'
-                } flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 disabled:opacity-40 cursor-pointer`}
+                } flex items-center justify-center gap-1 rounded-xl px-1.5 py-1.5 disabled:opacity-40 cursor-pointer`}
               >
                 <span
                   className="h-3.5 w-3.5 rounded-full shrink-0 ring-1 ring-black/15"
@@ -181,11 +181,6 @@ export const TableMaterialCard: React.FC<TableMaterialCardProps> = ({
             );
           })}
         </div>
-
-        <p className="liquid-info-box rounded-xl px-2.5 py-1 text-xs leading-snug text-slate-700">
-          <strong className="font-semibold text-slate-900">{activeMaterialMeta.label}：</strong>
-          {activeMaterialMeta.desc}
-        </p>
       </div>
     </section>
   );

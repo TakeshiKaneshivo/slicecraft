@@ -151,6 +151,7 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
                   type="button"
                   disabled={isExporting}
                   onClick={() => onChangeAnimConfig({ maxGrid: g.value })}
+                  title={g.desc}
                   className={`${
                     active ? 'liquid-key-active' : 'liquid-key'
                   } rounded-xl p-2 text-center disabled:opacity-40 cursor-pointer`}
@@ -167,9 +168,6 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
               );
             })}
           </div>
-          <p className="liquid-info-box rounded-xl px-2.5 py-1.5 text-xs leading-relaxed text-slate-700">
-            {activeGridMeta.desc}
-          </p>
         </div>
 
         {/* Video Duration (30s–60s, 5s step, default 45s) */}

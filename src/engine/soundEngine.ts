@@ -654,6 +654,7 @@ export async function renderOfflineAudioTrack(
 export class LiveAudioController {
   private ctx: AudioContext | null = null;
   private inputBus: GainNode | null = null;
+  private timelineGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
   private auditionGain: GainNode | null = null;
@@ -661,8 +662,38 @@ export class LiveAudioController {
   private events: SoundEvent[] = [];
   private style: SoundStyle = 'bamboo';
   private volume = 0.85;
+  private previewMuted = true;
   private lastScheduledTimelineTime = -1;
   private nextEventCursor = 0;
+
+  private getTimelineGainValue(): number {
+    return this.previewMuted || this.style === 'mute' ? 0 : 1;
+  }
+
+  private ensureRunning(): boolean {
+    if (typeof window === 'undefined') return false;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return false;
+      this.ctx = new AudioCtx();
+      const bus = createMasterBus(this.ctx, this.style, this.volume * 1.12);
+      this.inputBus = bus.inputBus;
+      this.masterGain = bus.master;
+      this.wetGain = bus.wetGain;
+
+      const tGain = this.ctx.createGain();
+      tGain.gain.setValueAtTime(this.getTimelineGainValue(), this.ctx.currentTime);
+      tGain.connect(this.inputBus);
+      this.timelineGain = tGain;
+    }
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    return true;
+  }
 
   setSchedule(schedule: TimelineSchedule): void {
     this.events = buildSoundEvents(schedule);
@@ -671,56 +702,44 @@ export class LiveAudioController {
 
   setStyle(style: SoundStyle): void {
     this.style = style;
-    if (this.masterGain && this.wetGain && this.ctx) {
-      const targetGain = style === 'mute' ? 0 : this.volume * 1.12;
-      this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.015);
-      this.wetGain.gain.setTargetAtTime(style === 'musical' ? 0 : 0.19, this.ctx.currentTime, 0.02);
+    if (this.timelineGain && this.wetGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.timelineGain.gain.setTargetAtTime(this.getTimelineGainValue(), now, 0.015);
+      this.wetGain.gain.setTargetAtTime(style === 'musical' ? 0 : 0.19, now, 0.02);
+    }
+  }
+
+  setPreviewMuted(muted: boolean, currentTimelineTime?: number): void {
+    this.previewMuted = muted;
+    if (!muted) {
+      this.ensureRunning();
+      if (currentTimelineTime !== undefined) {
+        this.reset(currentTimelineTime);
+      }
+    }
+    if (this.timelineGain && this.ctx) {
+      this.timelineGain.gain.setTargetAtTime(
+        this.getTimelineGainValue(),
+        this.ctx.currentTime,
+        0.015,
+      );
     }
   }
 
   setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.masterGain && this.ctx) {
-      const targetGain = this.style === 'mute' ? 0 : this.volume * 1.12;
-      this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.015);
+      this.masterGain.gain.setTargetAtTime(this.volume * 1.12, this.ctx.currentTime, 0.015);
     }
-  }
-
-  unlock(): boolean {
-    if (typeof window === 'undefined') return false;
-    if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return false;
-      this.ctx = new AudioCtx();
-      const bus = createMasterBus(
-        this.ctx,
-        this.style,
-        this.style === 'mute' ? 0 : this.volume * 1.12,
-      );
-      this.inputBus = bus.inputBus;
-      this.masterGain = bus.master;
-      this.wetGain = bus.wetGain;
-    }
-
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
-    return this.ctx.state === 'running';
-  }
-
-  isUnlocked(): boolean {
-    return this.ctx?.state === 'running';
   }
 
   /**
    * Plays a crisp 2.4-second showcase snippet (heavy chop -> whoosh -> 4-beat -> rapid crescendo -> finale)
-   * so users can audition any sound pack right from the sidebar dropdown even while paused.
+   * so users can audition any sound pack right from the sidebar dropdown even while preview is muted or paused.
    */
   audition(style: SoundStyle): void {
     if (style === 'mute') return;
-    this.unlock();
+    this.ensureRunning();
     if (!this.ctx || !this.inputBus || !this.wetGain) return;
 
     const now = this.ctx.currentTime;
@@ -796,10 +815,13 @@ export class LiveAudioController {
   }
 
   update(currentTimelineTime: number): void {
-    if (this.style === 'mute' || !this.ctx || !this.inputBus) return;
+    if (this.previewMuted || this.style === 'mute' || !this.ctx || !this.timelineGain) return;
     if (this.ctx.state !== 'running') return;
 
-    if (currentTimelineTime + 0.05 < this.lastScheduledTimelineTime) {
+    if (
+      currentTimelineTime + 0.05 < this.lastScheduledTimelineTime ||
+      currentTimelineTime - this.lastScheduledTimelineTime > 0.25
+    ) {
       this.reset(currentTimelineTime);
     }
 
@@ -813,7 +835,7 @@ export class LiveAudioController {
 
       if (ev.time > this.lastScheduledTimelineTime) {
         const delta = Math.max(0, ev.time - currentTimelineTime);
-        triggerSoundEvent(this.ctx, this.inputBus, ev, nowAudio + delta, this.style);
+        triggerSoundEvent(this.ctx, this.timelineGain, ev, nowAudio + delta, this.style);
       }
       this.nextEventCursor++;
     }
@@ -826,6 +848,7 @@ export class LiveAudioController {
       void this.ctx.close();
       this.ctx = null;
       this.inputBus = null;
+      this.timelineGain = null;
       this.masterGain = null;
       this.wetGain = null;
       this.auditionGain = null;

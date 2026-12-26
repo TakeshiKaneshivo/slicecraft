@@ -71,6 +71,14 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
     albedoStrength: 0.26,
     lockOrientation: 1,
   },
+  'jade-stone': {
+    id: 'jade-stone',
+    textureUrl: '/textures/materials/jade-macro.webp',
+    tilingScale: 1.80,
+    normalStrength: 0.72,
+    albedoStrength: 0.22,
+    lockOrientation: 0,
+  },
 };
 
 export function getMaterialDetailMeta(style: MaterialStyle): MaterialDetailMeta {

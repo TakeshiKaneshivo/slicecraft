@@ -83,8 +83,6 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
     };
   }, [soundMenuOpen]);
 
-  const activeMotionMeta =
-    MOTION_PRESETS.find((m) => m.id === motionStyle) ?? MOTION_PRESETS[0];
   const activeSoundMeta =
     SOUND_PRESETS.find((s) => s.id === soundStyle) ?? SOUND_PRESETS[0];
 
@@ -119,10 +117,10 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                 type="button"
                 disabled={isExporting}
                 onClick={() => onChangeHand(opt.id)}
-                title={opt.label}
+                title={`${opt.label} · ${opt.vibe}`}
                 className={`${
                   active ? 'liquid-key-active' : 'liquid-key'
-                } rounded-xl px-1.5 py-1 text-center disabled:opacity-40 cursor-pointer`}
+                } rounded-xl px-1.5 py-1.5 text-center disabled:opacity-40 cursor-pointer`}
               >
                 <div
                   className={`text-xs font-bold truncate ${
@@ -131,21 +129,20 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                 >
                   {opt.shortLabel}
                 </div>
-                <div className="text-xs text-slate-500 truncate">{opt.vibe}</div>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* 5 Knife Motion Style Chips + Full Non-Truncated Description */}
+      {/* 6 Knife Motion Style Chips (Balanced 2x3 grid) */}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-medium text-slate-600">切刀动作风格</span>
           <span className="text-slate-500">手腕与落刃轨迹</span>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           {MOTION_PRESETS.map((opt) => {
             const active = motionStyle === opt.id;
             return (
@@ -154,21 +151,18 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                 type="button"
                 disabled={isExporting}
                 onClick={() => onChangeMotion(opt.id)}
+                title={opt.desc}
                 className={`${
                   active
                     ? 'liquid-chip-active font-bold'
                     : 'liquid-key font-semibold text-slate-700'
-                } rounded-xl px-2.5 py-0.5 text-xs disabled:opacity-40 cursor-pointer`}
+                } rounded-xl px-2 py-1 text-center text-xs truncate disabled:opacity-40 cursor-pointer`}
               >
                 {opt.shortLabel}
               </button>
             );
           })}
         </div>
-
-        <p className="liquid-info-box rounded-xl px-2.5 py-1 text-xs leading-snug text-slate-700">
-          {activeMotionMeta.desc}
-        </p>
       </div>
 
       {/* Human Micro-Behavior, Board-Turn & Left Stabilizing Hand Controls */}
@@ -253,6 +247,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
               disabled={isExporting}
               aria-haspopup="listbox"
               aria-expanded={soundMenuOpen}
+              title={activeSoundMeta.desc}
               onClick={() => setSoundMenuOpen((v) => !v)}
               className={`${
                 soundMenuOpen ? 'liquid-key-active' : 'liquid-key'
@@ -332,8 +327,6 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
             <span>{auditioning ? '播放中' : '试听'}</span>
           </button>
         </div>
-
-        <p className="text-xs leading-snug text-slate-500">{activeSoundMeta.desc}</p>
       </div>
     </section>
   );
