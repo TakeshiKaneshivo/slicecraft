@@ -258,7 +258,7 @@ export function fillBevelParams(
   const cellX = 1 / Math.max(1, cols);
   const cellY = 1 / Math.max(1, rows);
 
-  const bevelScale =
+  const baseBevelScale =
     materialIndex === 1
       ? 1.46
       : materialIndex === 2
@@ -275,11 +275,23 @@ export function fillBevelParams(
                   ? 1.18
                   : 0.96;
 
+  // Taper plump bevel scales per-axis on dense 64/128/256 grids so tiny tiles keep crisp interiors
+  // without oversized seam coverage, while preserving exact continuity across asymmetric cuts.
+  const denseAxisT = (count: number) =>
+    Math.max(0, Math.min(1, (Math.log2(Math.max(1, count)) - 4) / 4));
+  const scaleForAxis = (count: number) => {
+    const t = denseAxisT(count);
+    if (materialIndex === 1) return 1.46 - 0.42 * t; // jelly: 1.46 -> 1.04
+    if (materialIndex === 4) return 1.26 - 0.22 * t; // clay:  1.26 -> 1.04
+    if (materialIndex === 7) return 1.18 - 0.16 * t; // jade:  1.18 -> 1.02
+    return baseBevelScale;
+  };
+
   const gapMul =
     materialIndex === 5 ? 0.72 : materialIndex === 1 ? 0.76 : materialIndex === 7 ? 0.82 : 1.0;
 
-  const bevelX = Math.min(cellX * 0.135, 0.0084 * Math.pow(cellX, 0.34)) * bevelScale;
-  const bevelY = Math.min(cellY * 0.135, 0.0084 * Math.pow(cellY, 0.34)) * bevelScale;
+  const bevelX = Math.min(cellX * 0.135, 0.0084 * Math.pow(cellX, 0.34)) * scaleForAxis(cols);
+  const bevelY = Math.min(cellY * 0.135, 0.0084 * Math.pow(cellY, 0.34)) * scaleForAxis(rows);
   const gapX = Math.min(cellX * 0.012, 0.00095 * Math.pow(cellX, 0.25)) * gapMul;
   const gapY = Math.min(cellY * 0.012, 0.00095 * Math.pow(cellY, 0.25)) * gapMul;
 
@@ -587,14 +599,32 @@ float binTentBevelSlope1D(float uGrid, float count, float bevelUv, float gapUv, 
 }
 
 // Harmonic Toksvig NDF broadening: s_eff = 1 / (1/s_base + roughVar).
-// Keeps coarse/medium grids 100% razor-glossy (specRough = 0) while converting sub-pixel
-// micro-bevel slope variance into smooth, energy-conserving sheen on dense grids (zero moire).
+// Keeps coarse/medium curved bevels 100% razor-glossy (specRough = 0), while dense grids use
+// exact Blinn-Phong integral normalization scaled to the sub-pixel bevel area fraction so flat
+// overhead tiles never fog into milky gray while remaining 100% moire-free.
 float aaSpec(float ndh, float baseExp, float specRough) {
-  float roughVar = specRough * specRough * 0.055;
+  float roughVar = specRough * specRough * 0.014;
   float effExp = 1.0 / (1.0 / max(baseExp, 1.0) + roughVar);
   float normGain = (effExp + 2.0) / (baseExp + 2.0);
-  return pow(ndh, effExp) * mix(1.0, pow(normGain, 0.72), specRough);
+  return pow(ndh, effExp) * mix(1.0, normGain * 0.045, specRough);
 }
+
+#if MATERIAL_STYLE == 1
+// Chroma-safe linear vibrance: boosts crystal-jelly juiciness gently on coarse cubes without
+// clipping minor RGB channels or shifting warm cream/neutral tones toward yellow.
+vec3 safeVibrance(vec3 base, float satBoost, float lumaProtect) {
+  float luma = dot(base, vec3(0.299, 0.587, 0.114));
+  float maxC = max(base.r, max(base.g, base.b));
+  float minC = min(base.r, min(base.g, base.b));
+  float chroma = maxC - minC;
+  float maxSafe = luma > minC + 1e-4 ? 1.0 + (0.28 * minC) / (luma - minC) : 1.0;
+  float effBoost = min(satBoost, maxSafe);
+  float weight = smoothstep(0.015, 0.16, chroma)
+               * mix(1.0, 0.45, smoothstep(0.45, 0.85, luma) * lumaProtect);
+  float s = mix(1.0, effBoost, weight);
+  return max(vec3(0.0), mix(vec3(luma), base, s));
+}
+#endif
 
 struct GridSurface {
   float hBase;
@@ -1068,8 +1098,9 @@ void main() {
     macroGrad = rawGrad * uMatDetailParams.y * reliefFade;
 
     #if MATERIAL_STYLE == 1
-      bubSpec = cBubSpec * reliefFade;
-      bubRim  = cBubRim  * reliefFade;
+      float bubbleFade = mix(1.0, 0.14, densityFactor);
+      bubSpec = cBubSpec * bubbleFade;
+      bubRim  = cBubRim  * bubbleFade;
     #elif MATERIAL_STYLE == 3
       submergedCrackle = cSubCrackle * reliefFade;
     #elif MATERIAL_STYLE == 7
@@ -1202,23 +1233,26 @@ void main() {
   float NdotV = max(dot(Nspec, V), 0.0);
   float omNV = 1.0 - NdotV;
   float fresnel = omNV * omNV * omNV;
+  // Physical dielectric grazing Fresnel: keeps overhead flat faces unwashed while preserving curved rim highlights
+  float dielecF = 0.08 + 0.92 * fresnel;
 
-  // Physically accurate overhead flat-lay studio softbox reflections with Toksvig density broadening:
-  // Uses Nspec (free of sub-pixel bevel spikes) + energy-conserving edge widening on dense grids!
+  // Physically accurate overhead flat-lay studio softbox reflections with tight dense-grid damping:
+  // Uses Nspec (free of sub-pixel bevel spikes) without leaking white glare onto flat overhead faces!
   #if MATERIAL_STYLE == 0 || MATERIAL_STYLE == 1 || MATERIAL_STYLE == 2 || MATERIAL_STYLE == 3 || MATERIAL_STYLE == 6 || MATERIAL_STYLE == 7
     vec3 R = reflect(-V, Nspec);
-    float sbWiden = specRough * 0.26;
-    float sbEnergy = mix(1.0, 0.48, specRough);
+    float sbWiden = specRough * 0.06;
+    float sbEnergy = mix(1.0, 0.06, specRough);
     vec3 keyBoxDir = normalize(vec3(-0.54, 0.64, -0.54));
     vec3 rimBoxDir = normalize(vec3(0.55, 0.56, 0.58));
-    float winKey = smoothstep(0.84 - sbWiden, 0.955 + sbWiden * 0.45, dot(R, keyBoxDir)) * sbEnergy;
-    float winKeySoft = smoothstep(0.76 - sbWiden, 0.94 + sbWiden * 0.45, dot(R, keyBoxDir)) * sbEnergy;
-    float winRim = smoothstep(0.88 - sbWiden, 0.985 + sbWiden * 0.35, dot(R, rimBoxDir)) * (0.45 * sbEnergy);
+    float winKey = smoothstep(0.87 - sbWiden, 0.96 + sbWiden * 0.35, dot(R, keyBoxDir)) * sbEnergy;
+    float winKeySoft = smoothstep(0.83 - sbWiden, 0.955 + sbWiden * 0.35, dot(R, keyBoxDir)) * sbEnergy;
+    float winRim = smoothstep(0.89 - sbWiden, 0.985 + sbWiden * 0.30, dot(R, rimBoxDir)) * (0.42 * sbEnergy);
   #endif
 
-  // Keep studio lighting vignette anchored in world space during 90-deg board turns
+  // Keep studio lighting vignette anchored in world space during 90-deg board turns, tapering cleanly on dense pixel art
   vec2 worldGradUv = clamp(vWorldPos.xz / 4.0 + 0.5, 0.0, 1.0);
-  float studioGrad = 1.05 - 0.09 * ((worldGradUv.x + worldGradUv.y) * 0.5);
+  float gradAmp = mix(0.070, 0.028, densityFactor);
+  float studioGrad = 1.0 + gradAmp * (0.5 - (worldGradUv.x + worldGradUv.y) * 0.5);
   float knifeShadow = computeKnifeShadow(vWorldPos);
   float cutFlash = sin(clamp(splitT, 0.0, 1.0) * 3.14159) * clamp(aoCov * 1.15, 0.0, 1.0) * uPassActive;
   float albedoGain = uMatDetailParams.z * reliefFade;
@@ -1228,30 +1262,30 @@ void main() {
   #if MATERIAL_STYLE == 1
     // Jelly cut seams stay translucent & self-luminous, never dark opaque charcoal borders!
     vec3 seamSelfBounce = mix(
-      vec3(0.68),
-      clamp(pow(max(baseColor, vec3(0.008)), vec3(0.58)) * 0.98, vec3(0.46), vec3(0.96)),
+      vec3(0.70),
+      clamp(pow(max(baseColor, vec3(0.008)), vec3(0.58)) * 0.98, vec3(0.50), vec3(0.96)),
       0.84
     );
-    float seamDepthGain = mix(0.48, 0.22, densityFactor);
+    float seamDepthGain = mix(0.44, 0.16, densityFactor);
   #elif MATERIAL_STYLE == 2
     // Rock candy cut seams read frosted white-crystalline rather than dark trenches
-    vec3 seamSelfBounce = mix(vec3(0.76, 0.79, 0.84), clamp(baseColor * 0.72 + vec3(0.32), vec3(0.58), vec3(0.95)), 0.55);
-    float seamDepthGain = mix(0.54, 0.26, densityFactor);
+    vec3 seamSelfBounce = mix(vec3(0.76, 0.79, 0.84), clamp(baseColor * 0.72 + vec3(0.26), vec3(0.54), vec3(0.95)), 0.55);
+    float seamDepthGain = mix(0.50, 0.20, densityFactor);
   #elif MATERIAL_STYLE == 7
     // Warm jade seams glow softly translucent
     vec3 seamSelfBounce = mix(
-      vec3(0.62),
-      clamp(pow(max(baseColor, vec3(0.008)), vec3(0.62)) * 0.90, vec3(0.42), vec3(0.92)),
+      vec3(0.64),
+      clamp(pow(max(baseColor, vec3(0.008)), vec3(0.62)) * 0.92, vec3(0.44), vec3(0.93)),
       0.80
     );
-    float seamDepthGain = mix(0.58, 0.28, densityFactor);
+    float seamDepthGain = mix(0.54, 0.22, densityFactor);
   #else
     vec3 seamSelfBounce = mix(
-      vec3(0.48),
-      clamp(pow(max(baseColor, vec3(0.008)), vec3(0.64)) * 0.80, vec3(0.28), vec3(0.86)),
+      vec3(0.50),
+      clamp(pow(max(baseColor, vec3(0.008)), vec3(0.64)) * 0.82, vec3(0.30), vec3(0.88)),
       0.74
     );
-    float seamDepthGain = mix(0.76, 0.34, densityFactor);
+    float seamDepthGain = mix(0.70, 0.26, densityFactor);
   #endif
   vec3 seamVis = mix(vec3(1.0), seamSelfBounce, seamCov * seamDepthGain) * (1.0 - outerSoftEdge);
 
@@ -1264,27 +1298,27 @@ void main() {
     vec3 chocBase = baseColor * (1.0 + clamp(macroH * albedoGain * 1.9 + poreMicro * 0.08, -0.09, 0.09));
     float roughMod = clamp(temperSwirl * 2.2, -0.45, 0.45);
     float wrapDiff = clamp((dot(N, L) + 0.22) / 1.22, 0.0, 1.0);
-    float ao = 1.0 - mix(0.30, 0.14, densityFactor) * aoCov;
-    float spec = aaSpec(NdotH, 54.0 + roughMod * 24.0, specRough) * (0.42 + roughMod * 0.16) + pow(NdotH, 13.0) * 0.08;
-    float envSheen = (winKeySoft * 0.30 + winRim * 0.22) * (0.45 + 0.55 * fresnel) * (1.0 + roughMod * 0.35);
+    float ao = 1.0 - mix(0.28, 0.10, densityFactor) * aoCov;
+    float spec = aaSpec(NdotH, 115.0 + roughMod * 36.0, specRough) * (0.44 + roughMod * 0.16)
+               + aaSpec(NdotH, 32.0, specRough) * 0.08 * dielecF;
+    float envSheen = (winKeySoft * 0.26 + winRim * 0.18) * (0.14 + 0.86 * fresnel) * (1.0 + roughMod * 0.35);
     // Linearize quadratic seam*(1-seam) on dense grids to prevent frequency-doubling harmonics
-    float cutDust = mix(seamCov * 0.28, seamCov * (1.0 - seamCov), smoothstep(4.5, 9.5, minCellPx)) * 0.38 * reliefFade;
-    vec3 ambient = chocBase * vec3(0.32, 0.30, 0.28) * ao;
-    vec3 direct = chocBase * vec3(0.96, 0.93, 0.89) * (0.24 + 0.82 * wrapDiff) * ao;
-    vec3 specular = vec3(1.0, 0.95, 0.87) * (spec + envSheen) * bevelSpecMask;
-    finalLinear = (ambient + (direct + specular + (chocBase * 0.85 + vec3(0.05, 0.035, 0.02)) * cutDust) * knifeShadow) * studioGrad;
+    float cutDust = mix(seamCov * 0.28, seamCov * (1.0 - seamCov), smoothstep(4.5, 9.5, minCellPx)) * 0.32 * reliefFade;
+    vec3 ambient = chocBase * vec3(0.275, 0.270, 0.265) * ao;
+    vec3 direct = chocBase * vec3(1.0, 0.99, 0.975) * (0.21 + 0.72 * wrapDiff) * ao;
+    vec3 specular = vec3(1.0, 0.96, 0.91) * (spec + envSheen) * bevelSpecMask;
+    finalLinear = (ambient + (direct + specular + (chocBase * 0.85 + vec3(0.025, 0.018, 0.012)) * cutDust) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 1
-    // 1. Translucent Crystal Fruit Jelly (clear flat-center + tight curved wet meniscus rim
-    //    + rich Beer-Lambert jewel core + tight bottom-right internal refracted caustic + crisp 3D spherical bubbles!)
+    // 1. Translucent Crystal Fruit Jelly (true-to-source color + crisp curved wet meniscus rim
+    //    + Beer-Lambert jewel depth on coarse cubes + internal refracted caustic + 3D spherical bubbles!)
     float lumaB = dot(baseColor, vec3(0.299, 0.587, 0.114));
     float maxC = max(baseColor.r, max(baseColor.g, baseColor.b));
     float minC = min(baseColor.r, min(baseColor.g, baseColor.b));
     float chroma = maxC - minC;
-    vec3 jewelCol = mix(vec3(lumaB), baseColor, 1.44);
-    jewelCol = mix(baseColor, pow(max(jewelCol, vec3(0.002)), vec3(0.90)) * 1.06, 0.62);
+    vec3 jewelCol = safeVibrance(baseColor, mix(1.14, 1.03, densityFactor), 1.0);
 
-    // Directional internal optical refraction smoothly converges to exact cell mean on dense grids (zero sawtooth moire!)
-    float entrySide = mix(0.18, smoothstep(0.15, 0.95, dot(centeredCell, localLxz)) * smoothstep(0.14, 0.90, hBase), domeFade);
+    // Directional internal optical refraction smoothly converges to 0 on dense grids (zero sawtooth moire or tint shift!)
+    float entrySide = smoothstep(0.15, 0.95, dot(centeredCell, localLxz)) * smoothstep(0.14, 0.90, hBase) * domeFade;
     float internalCaustic = 0.0;
     if (domeFade > 0.002) {
       float oppositeSide = smoothstep(0.18, 0.94, dot(centeredCell, -localLxz));
@@ -1294,136 +1328,136 @@ void main() {
       float causticLumaGuard = mix(1.0, 0.38, smoothstep(0.32, 0.72, lumaB)) * mix(0.68, 1.15, smoothstep(0.02, 0.22, chroma));
       internalCaustic = oppositeSide * (0.28 + 0.95 * tightRimBand) * smoothstep(0.04, 0.26, hBase) * domeFade * causticLumaGuard;
     }
-    float edgeTrans = aoCov * 0.55 * mix(1.0, 0.42, densityFactor) * mix(1.0, 0.45, smoothstep(0.35, 0.75, lumaB));
+    float edgeTrans = aoCov * 0.46 * mix(1.0, 0.36, densityFactor) * mix(1.0, 0.45, smoothstep(0.35, 0.75, lumaB));
 
-    // Beer-Lambert optical absorption: deep, crystal-clear, glass-like interior (zero milky haze!)
-    vec3 absorbedCore = mix(pow(max(jewelCol, vec3(0.003)), vec3(1.15)) * 0.82, jewelCol * 0.98, 1.0 - entrySide * 0.34);
-    absorbedCore *= (1.0 - bubRim * 0.56 * topMask);
-    vec3 causticTint = mix(pow(max(jewelCol, vec3(0.008)), vec3(0.66)) * 1.48, vec3(1.0, 0.95, 0.88), 0.16);
-    vec3 subGlow = mix(jewelCol, vec3(0.76, 0.50, 0.26), 0.28) * 0.16;
+    // Beer-Lambert optical absorption on thick cubes; converges cleanly to faithful color on dense pixel art
+    vec3 absorbedCore = mix(pow(max(jewelCol, vec3(0.002)), vec3(1.12)) * 0.88, jewelCol, 1.0 - entrySide * 0.30);
+    absorbedCore *= (1.0 - bubRim * 0.52 * topMask);
+    vec3 causticTint = mix(pow(max(jewelCol, vec3(0.008)), vec3(0.68)) * 1.42, vec3(1.0, 0.98, 0.95), 0.14);
+    vec3 subGlow = jewelCol * 0.14;
 
-    float ao = 1.0 - mix(0.14, 0.07, densityFactor) * aoCov;
+    float ao = 1.0 - mix(0.14, 0.06, densityFactor) * aoCov;
     float wrapGel = clamp((dot(N, L) + 0.20) / 1.20, 0.0, 1.0);
-    // Razor-crisp narrow wet window reflection on coarse cubes, energy-conserving glossy sheen on dense grids!
-    float sharpWinKey = smoothstep(0.89 - sbWiden, 0.968 + sbWiden * 0.35, dot(R, keyBoxDir)) * sbEnergy;
-    float wetSpec = aaSpec(NdotH, 210.0, specRough) * 1.35 + aaSpec(NdotH, 42.0, specRough) * 0.07;
-    float windowRefl = (sharpWinKey * 0.92 + winRim * 0.48) * (0.36 + 0.64 * fresnel);
+    // Razor-crisp narrow wet window reflection on curved coarse shoulders, clean deep blacks on dense flat faces!
+    float sharpWinKey = smoothstep(0.895 - sbWiden, 0.968 + sbWiden * 0.30, dot(R, keyBoxDir)) * sbEnergy;
+    float wetSpec = aaSpec(NdotH, 220.0, specRough) * 1.45 + aaSpec(NdotH, 68.0, specRough) * 0.12 * dielecF;
+    float windowRefl = (sharpWinKey * 0.95 + winRim * 0.48) * (0.20 + 0.80 * fresnel);
 
-    vec3 ambient = absorbedCore * vec3(0.34, 0.33, 0.32) * ao + jewelCol * edgeTrans * 0.22;
-    vec3 direct = absorbedCore * (0.20 + 0.68 * wrapGel) * ao
-                + causticTint * internalCaustic * 0.54
-                + subGlow * (internalCaustic * 0.44 + edgeTrans * 0.20);
-    vec3 specular = vec3(1.0, 0.99, 0.98) * (wetSpec + windowRefl + fresnel * 0.28) * bevelSpecMask
-                  + mix(causticTint * 0.35, vec3(1.0, 0.99, 0.97), 0.85) * bubSpec * 0.78 * topMask;
+    vec3 ambient = absorbedCore * 0.29 * ao + jewelCol * edgeTrans * 0.18;
+    vec3 direct = absorbedCore * (0.20 + 0.71 * wrapGel) * ao
+                + causticTint * internalCaustic * 0.50
+                + subGlow * (internalCaustic * 0.42 + edgeTrans * 0.18);
+    vec3 specular = vec3(1.0, 0.995, 0.99) * (wetSpec + windowRefl + fresnel * 0.22) * bevelSpecMask
+                  + mix(causticTint * 0.35, vec3(1.0, 0.99, 0.97), 0.85) * bubSpec * 0.74 * topMask;
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 2
     // 2. Crystalline Rock Candy (photographic interlocking crystal facets + frosty chipped sugar bevels + crisp planar flashes!)
-    float ao = 1.0 - mix(0.20, 0.10, densityFactor) * aoCov;
-    float fractureFrost = (uHasMatDetailMap > 0.5 ? smoothstep(0.28, 0.85, macroG) * 0.44 : 0.0) * reliefFade;
+    float ao = 1.0 - mix(0.18, 0.08, densityFactor) * aoCov;
+    float fractureFrost = (uHasMatDetailMap > 0.5 ? smoothstep(0.28, 0.85, macroG) * 0.36 : 0.0) * reliefFade;
     float facetSheen = (uHasMatDetailMap > 0.5 ? macroB : 0.35) * reliefFade;
-    // Signature chipped frosty white sugar edge along cut bevels (no artificial spiderweb wireframes!)
-    float chippedEdge = aoCov * (0.52 + 0.48 * macroG) * mix(1.0, 0.46, densityFactor);
+    // Signature chipped frosty white sugar edge along cut bevels (tapered on dense grids for color accuracy)
+    float chippedEdge = aoCov * (0.52 + 0.48 * macroG) * mix(1.0, 0.28, densityFactor);
     float subtleCleavage = crystalEdgeLine * (0.14 + 0.18 * macroG);
-    float totalFrost = clamp(chippedEdge * 0.64 + fractureFrost * 0.34 + subtleCleavage + fresnel * 0.16, 0.0, 0.72);
+    float totalFrost = clamp(chippedEdge * 0.48 + fractureFrost * 0.28 + subtleCleavage + fresnel * 0.14, 0.0, 0.56);
 
-    vec3 icyCore = baseColor * (0.88 + clamp(macroH * albedoGain * 2.4, -0.16, 0.18));
-    vec3 frostCol = mix(icyCore, mix(baseColor, vec3(0.95, 0.98, 1.0), 0.66), totalFrost);
+    vec3 icyCore = baseColor * (0.95 + clamp(macroH * albedoGain * 2.2, -0.14, 0.16));
+    vec3 frostCol = mix(icyCore, mix(baseColor, vec3(0.96, 0.98, 1.0), 0.52), totalFrost);
     float wrapDiff = clamp((dot(N, L) + 0.30) / 1.30, 0.0, 1.0);
 
     // Broad photographic crystal facet flashes catching studio light cleanly
-    float planarFlash = (winKey * 0.72 + aaSpec(NdotH, 72.0, specRough) * 0.85) * (0.35 + 0.90 * facetSheen) * bevelSpecMask;
-    float fineGlint = smoothstep(0.70, 0.96, macroB) * aaSpec(NdotH, 28.0, specRough) * 0.48 * bevelSpecMask * reliefFade;
+    float planarFlash = (winKey * 0.68 + aaSpec(NdotH, 110.0, specRough) * 0.88) * (0.35 + 0.85 * facetSheen) * bevelSpecMask;
+    float fineGlint = smoothstep(0.70, 0.96, macroB) * aaSpec(NdotH, 42.0, specRough) * 0.42 * bevelSpecMask * reliefFade;
 
-    vec3 ambient = frostCol * vec3(0.38, 0.39, 0.41) * ao;
-    vec3 direct = frostCol * (0.28 + 0.76 * wrapDiff) * ao;
-    vec3 specular = vec3(0.98, 0.99, 1.0) * (planarFlash + fineGlint + winRim * 0.24 * bevelSpecMask);
+    vec3 ambient = frostCol * 0.29 * ao;
+    vec3 direct = frostCol * (0.21 + 0.70 * wrapDiff) * ao;
+    vec3 specular = vec3(0.98, 0.99, 1.0) * (planarFlash + fineGlint + winRim * 0.20 * bevelSpecMask);
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 3
     // 3. Kiln-Fired Song Celadon Glazed Porcelain (two-layer liquid clearcoat OVER parallax submerged ice-crackle!)
-    float ao = 1.0 - mix(0.24, 0.12, densityFactor) * aoCov;
-    float kilnTone = (uHasMatDetailMap > 0.5 ? (macroB - 0.5) * 0.22 : 0.0) * reliefFade;
-    // Kiln glaze thinning/pooling warm ceramic rim right at rounded tile shoulder
-    float glazeRim = aoCov * smoothstep(0.02, 0.24, hBase) * (1.0 - isOuterBorder * 0.4);
-    vec3 glazeBody = mix(baseColor, baseColor * vec3(0.88, 0.79, 0.70), glazeRim * 0.34);
+    float ao = 1.0 - mix(0.22, 0.10, densityFactor) * aoCov;
+    float kilnTone = (uHasMatDetailMap > 0.5 ? (macroB - 0.5) * 0.20 : 0.0) * reliefFade;
+    // Kiln glaze thinning/pooling warm ceramic rim right at rounded tile shoulder (tapered on dense grids)
+    float glazeRim = aoCov * smoothstep(0.02, 0.24, hBase) * (1.0 - isOuterBorder * 0.4) * mix(1.0, 0.35, densityFactor);
+    vec3 glazeBody = mix(baseColor, baseColor * vec3(0.90, 0.83, 0.76), glazeRim * 0.30);
     // Submerged crisp Ge-ware crackle sits cleanly beneath glossy clearcoat (does NOT break top specular!)
-    glazeBody *= (1.0 - submergedCrackle * 0.30 + clamp(kilnTone, -0.07, 0.07));
+    glazeBody *= (1.0 - submergedCrackle * 0.28 + clamp(kilnTone, -0.07, 0.07));
     // Thick glassy mirror clearcoat reflects unbroken studio window highlight across domed glaze meniscus!
-    float clearcoat = aaSpec(NdotH, 185.0, specRough) * 1.18 + (winKey * 0.94 + winRim * 0.46) * (0.36 + 0.64 * fresnel) + fresnel * 0.28;
-    vec3 ambient = glazeBody * 0.32 * ao;
-    vec3 direct = glazeBody * (0.24 + 0.80 * NdotL) * ao;
-    vec3 specular = vec3(1.0, 0.99, 0.96) * clearcoat * bevelSpecMask;
+    float clearcoat = aaSpec(NdotH, 200.0, specRough) * 1.25 + (winKey * 0.92 + winRim * 0.44) * (0.20 + 0.80 * fresnel) + fresnel * 0.24;
+    vec3 ambient = glazeBody * 0.28 * ao;
+    vec3 direct = glazeBody * (0.22 + 0.72 * NdotL) * ao;
+    vec3 specular = vec3(1.0, 0.99, 0.97) * clearcoat * bevelSpecMask;
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 4
     // 4. Velvet Polymer Clay (organic hand-pressed undulations + pillowed knife-cut shoulder + warm waxy velvet matte)
-    float ao = 1.0 - mix(0.22, 0.12, densityFactor) * aoCov;
+    float ao = 1.0 - mix(0.20, 0.10, densityFactor) * aoCov;
     float thumbTone = (uHasMatDetailMap > 0.5 ? (macroG - 0.5) * 0.14 : 0.0) * reliefFade;
     float wrapDiff = clamp((dot(N, L) + 0.46) / 1.46, 0.0, 1.0);
-    float velvet = pow(omNV, 2.1) * 0.16;
-    float waxRim = aoCov * 0.14 * mix(1.0, 0.4, densityFactor);
-    float softSpec = pow(NdotH, 12.0) * 0.07 * NdotL;
-    vec3 matteCol = mix(baseColor, baseColor * 0.94 + vec3(0.025), 0.18) * (1.0 + clamp(macroH * albedoGain * 1.8 + thumbTone, -0.10, 0.10));
-    vec3 ambient = matteCol * 0.40 * ao;
-    vec3 direct = matteCol * (0.24 + 0.74 * wrapDiff) * ao;
-    vec3 sheen = (matteCol * 0.72 + vec3(0.20)) * (velvet + waxRim + softSpec) * bevelSpecMask;
+    float velvet = pow(omNV, 2.3) * 0.12;
+    float waxRim = aoCov * 0.11 * mix(1.0, 0.35, densityFactor);
+    float softSpec = aaSpec(NdotH, 42.0, specRough) * 0.04 * NdotL;
+    vec3 matteCol = baseColor * (1.0 + clamp(macroH * albedoGain * 1.8 + thumbTone, -0.10, 0.10));
+    vec3 ambient = matteCol * 0.31 * ao;
+    vec3 direct = matteCol * (0.21 + 0.66 * wrapDiff) * ao;
+    vec3 sheen = (matteCol * 0.82 + vec3(0.035)) * (velvet + waxRim + softSpec) * bevelSpecMask;
     finalLinear = (ambient + (direct + sheen) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 5
     // 5. Compacted Kinetic Sand (self-tinted matte silica granules + micro-shadowing, NO harsh white glitter dots!)
-    float ao = 1.0 - mix(0.26, 0.13, densityFactor) * aoCov;
+    float ao = 1.0 - mix(0.24, 0.10, densityFactor) * aoCov;
     float sandGrain = uHasMatDetailMap > 0.5 ? (macroG - 0.5) : (hash21(floor(uv * 320.0)) - 0.5);
     vec3 sandCol = baseColor * (1.0 + clamp(sandGrain * albedoGain * 2.4, -0.18, 0.18));
     float wrapDiff = clamp((dot(N, L) + 0.34) / 1.34, 0.0, 1.0);
-    // Subtle, sand-tinted ultra-fine quartz glint (~1/3 brightness of old bug -> deep black sand stays matte velvety!)
+    // Subtle, sand-tinted ultra-fine quartz glint -> deep black sand stays matte velvety!
     float quartzMask = uHasMatDetailMap > 0.5 ? macroB : smoothstep(0.96, 0.998, hash21(floor(uv * 340.0)));
-    float subtleSpark = quartzMask * (0.35 + 0.65 * NdotL) * 0.26 * reliefFade;
-    vec3 sparkTint = mix(sandCol * 1.55 + vec3(0.06), vec3(1.0, 0.95, 0.86), 0.38);
-    vec3 ambient = sandCol * 0.36 * ao;
-    vec3 direct = sandCol * (0.26 + 0.78 * wrapDiff) * ao;
-    vec3 specular = sparkTint * (subtleSpark + pow(NdotH, 20.0) * 0.08 * NdotL) * bevelSpecMask;
+    float subtleSpark = quartzMask * (0.35 + 0.65 * NdotL) * 0.22 * reliefFade;
+    vec3 sparkTint = mix(sandCol * 1.40 + vec3(0.02), vec3(1.0, 0.96, 0.90), 0.28);
+    vec3 ambient = sandCol * 0.30 * ao;
+    vec3 direct = sandCol * (0.21 + 0.68 * wrapDiff) * ao;
+    vec3 specular = sparkTint * (subtleSpark + aaSpec(NdotH, 48.0, specRough) * 0.04 * NdotL) * bevelSpecMask;
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 6
     // 6. CNC Anodized Candy Metal (luminous brushed aluminum + crisp horizontal hairlines + vertical anisotropic reflection + sharp chamfers!)
-    float ao = 1.0 - mix(0.24, 0.13, densityFactor) * aoCov;
+    float ao = 1.0 - mix(0.22, 0.10, densityFactor) * aoCov;
     float hairline = (uHasMatDetailMap > 0.5 ? (macroG - 0.5) : macroH) * reliefFade;
     float sheenBandVar = (uHasMatDetailMap > 0.5 ? (macroB - 0.5) : 0.0) * reliefFade;
-    vec3 F0 = mix(vec3(0.18), pow(max(baseColor, vec3(0.004)), vec3(0.84)) * 1.28, 0.90) * (1.0 + clamp(hairline * 0.65, -0.22, 0.24));
+    vec3 F0 = mix(vec3(0.05), pow(max(baseColor, vec3(0.002)), vec3(0.92)) * 1.18, 0.94) * (1.0 + clamp(hairline * 0.62, -0.20, 0.22));
 
     // Ward/GGX-style anisotropic reflection stretched perpendicular (local Z) to horizontal (local X) CNC brush streaks!
     vec2 localHxz = vec2(H.x * cb - H.z * sb, H.x * sb + H.z * cb);
     vec2 anisoH = vec2(localHxz.x * 1.05, localHxz.y * 2.85);
-    float anisoSpec = exp(-dot(anisoH, anisoH) * 6.5) * (0.85 + hairline * 0.55) * (0.55 + 0.45 * NdotL);
+    float anisoSpec = exp(-dot(anisoH, anisoH) * 6.8) * (0.82 + hairline * 0.52) * (0.55 + 0.45 * NdotL);
     // Luminous studio brushed-metal reflection gradient with clean contrast across each machined block
     float metalBand = smoothstep(-0.48 - sbWiden, 0.62 + sbWiden, dot(R.xz, -L.xz) * 1.15 + centeredCell.x * 0.28 * domeFade - centeredCell.y * 0.18 * domeFade + sheenBandVar * 0.32);
-    float chamferGlint = (winKeySoft * 1.18 + winRim * 0.56) * (0.35 + 0.65 * aoCov);
+    float chamferGlint = (winKeySoft * 0.95 + winRim * 0.46) * (0.25 + 0.75 * aoCov);
 
     vec3 metalSpec = F0 * (
-      anisoSpec * 0.88
-      + aaSpec(NdotH, 76.0, specRough) * 0.92
-      + (0.34 + 0.82 * metalBand) * (0.52 + 0.48 * fresnel)
+      anisoSpec * 0.72
+      + aaSpec(NdotH, 92.0, specRough) * 0.88
+      + (0.36 + 0.68 * metalBand) * (0.45 + 0.55 * fresnel)
       + chamferGlint
     );
-    vec3 ambient = baseColor * 0.24 * ao;
-    vec3 direct = baseColor * 0.24 * (0.32 + 0.68 * NdotL) * ao;
+    vec3 ambient = baseColor * 0.30 * ao;
+    vec3 direct = baseColor * 0.30 * (0.32 + 0.68 * NdotL) * ao;
     finalLinear = (ambient + (direct + metalSpec * bevelSpecMask) * knifeShadow) * studioGrad;
   #else
     // 7. Translucent Warm Hetian Nephrite Jade (100% glass-smooth oil-polished exterior + self-tinted dreamy cotton flocs + waxy luster!)
     float cottonCloud = clamp(jadeFlocShallow * 0.66 + jadeFlocDeep * 0.50, -0.26, 0.32);
     float cottonLift = smoothstep(0.05, 0.30, cottonCloud);
-    vec3 jadeBase = baseColor * (1.0 + cottonCloud * 0.24);
+    vec3 jadeBase = baseColor * (1.0 + cottonCloud * 0.22);
     // Self-tinted luminous cotton flocs preserve deep ink-jade elegance while making pale mutton-fat jade glow creamier!
-    vec3 flocTint = mix(baseColor * 1.48 + vec3(0.032, 0.036, 0.032), vec3(0.96, 0.98, 0.94), 0.26);
-    jadeBase = mix(jadeBase, flocTint, cottonLift * 0.34);
+    vec3 flocTint = mix(baseColor * 1.42 + vec3(0.024, 0.028, 0.024) * reliefFade, vec3(0.96, 0.98, 0.95), 0.22);
+    jadeBase = mix(jadeBase, flocTint, cottonLift * 0.30);
     float wrapDiff = clamp((dot(N, L) + 0.40) / 1.40, 0.0, 1.0);
-    float ao = 1.0 - mix(0.18, 0.09, densityFactor) * aoCov;
+    float ao = 1.0 - mix(0.16, 0.08, densityFactor) * aoCov;
     // Luminous buttery subsurface scattering along rounded hand-polished shoulders!
-    float sssJade = (pow(omNV, 2.0) * 0.26 + aoCov * 0.32) * (0.58 + 0.42 * wrapDiff);
-    vec3 sssTint = pow(max(jadeBase, vec3(0.008)), vec3(0.78)) * vec3(1.03, 1.07, 1.01);
-    // Dual-lobe mutton-fat oily/waxy luster (broad creamy sheen + crisp curved window softbox polish!)
-    float waxyBroad = pow(NdotH, 28.0) * 0.20;
-    float oilPolish = aaSpec(NdotH, 115.0, specRough) * 0.56;
-    float softWindow = (winKey * 0.44 + winRim * 0.24) * (0.34 + 0.66 * fresnel);
-    vec3 ambient = jadeBase * vec3(0.36, 0.38, 0.37) * ao + sssTint * sssJade * 0.36;
-    vec3 direct = jadeBase * (0.24 + 0.74 * wrapDiff) * ao + sssTint * sssJade * 0.24;
-    vec3 specular = vec3(0.98, 1.0, 0.97) * (waxyBroad + oilPolish + softWindow + fresnel * 0.16) * bevelSpecMask;
+    float sssJade = (pow(omNV, 2.2) * 0.20 + aoCov * 0.24 * mix(1.0, 0.40, densityFactor)) * (0.58 + 0.42 * wrapDiff);
+    vec3 sssTint = pow(max(jadeBase, vec3(0.004)), vec3(0.88)) * vec3(1.01, 1.025, 1.00);
+    // Dual-lobe mutton-fat oily/waxy luster (Fresnel-gated broad sheen + crisp curved window softbox polish!)
+    float waxyBroad = aaSpec(NdotH, 64.0, specRough) * 0.24 * dielecF;
+    float oilPolish = aaSpec(NdotH, 155.0, specRough) * 0.68;
+    float softWindow = (winKey * 0.44 + winRim * 0.24) * (0.20 + 0.80 * fresnel);
+    vec3 ambient = jadeBase * 0.29 * ao + sssTint * sssJade * 0.18;
+    vec3 direct = jadeBase * (0.20 + 0.68 * wrapDiff) * ao + sssTint * sssJade * 0.12;
+    vec3 specular = vec3(0.99, 1.0, 0.98) * (waxyBroad + oilPolish + softWindow + fresnel * 0.16) * bevelSpecMask;
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #endif
 
@@ -1656,8 +1690,11 @@ void main() {
 
   #if MATERIAL_STYLE == 1
     float lumaS = dot(baseColor, vec3(0.299, 0.587, 0.114));
-    vec3 satS = mix(vec3(lumaS), baseColor, 1.44);
-    baseColor = mix(baseColor, pow(max(satS, vec3(0.002)), vec3(0.80)) * 1.24, 0.64);
+    float maxS = max(baseColor.r, max(baseColor.g, baseColor.b));
+    float minS = min(baseColor.r, min(baseColor.g, baseColor.b));
+    float safeSatS = lumaS > minS + 1e-4 ? min(1.08, 1.0 + (0.25 * minS) / (lumaS - minS)) : 1.0;
+    float satWeightS = smoothstep(0.02, 0.18, maxS - minS);
+    baseColor = max(vec3(0.0), mix(vec3(lumaS), baseColor, mix(1.0, safeSatS, satWeightS)));
   #elif MATERIAL_STYLE == 2
     baseColor = mix(baseColor, vec3(0.95, 0.98, 1.0), 0.22 + wallTex.g * 0.20 + smoothstep(0.76, 1.0, vUv.y) * 0.24);
   #elif MATERIAL_STYLE == 3
@@ -1687,12 +1724,12 @@ void main() {
   float sideLight = (0.36 + 0.52 * NdotL) * heightGrad * (0.86 + 0.14 * topRimBevel);
 
   #if MATERIAL_STYLE == 1
-    // Translucent jelly sidewall: luminous refracted bottom caustic glow + glossy wet top lip + internal bubbles!
-    float bottomCaustic = smoothstep(0.68, 0.06, vUv.y) * 0.52;
-    float topWetLip = smoothstep(0.76, 1.0, vUv.y) * 0.34;
-    float sideSpec = pow(max(dot(N, normalize(L + V)), 0.0), 96.0) * 0.72 + topWetLip * 0.28 + wallTex.g * 0.38;
+    // Translucent jelly sidewall: subtle refracted bottom caustic glow + glossy wet top lip + internal bubbles!
+    float bottomCaustic = smoothstep(0.68, 0.06, vUv.y) * 0.38;
+    float topWetLip = smoothstep(0.78, 1.0, vUv.y) * 0.22;
+    float sideSpec = pow(max(dot(N, normalize(L + V)), 0.0), 110.0) * 0.64 + topWetLip * 0.18 + wallTex.g * 0.32;
     vec3 specTint = vec3(1.0, 0.99, 0.98);
-    sideLight = (0.56 + 0.44 * NdotL + bottomCaustic) * mix(0.84, 1.0, smoothstep(0.0, 0.9, vUv.y));
+    sideLight = (0.50 + 0.44 * NdotL + bottomCaustic) * mix(0.82, 1.0, smoothstep(0.0, 0.9, vUv.y));
   #elif MATERIAL_STYLE == 6
     float sideSpec = pow(max(dot(N, normalize(L + V)), 0.0), 48.0) * 0.54;
     vec3 specTint = mix(vec3(1.0), baseColor, 0.82);
