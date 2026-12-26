@@ -1,106 +1,37 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
-import type { SliceSceneRenderer } from './renderer';
-import { renderOfflineAudioTrack } from './soundEngine';
 import type {
-  AspectRatio,
+  MainToWorkerMessage,
+  WorkerStartPayload,
+  WorkerToMainMessage,
+} from './exportWorker';
+import { loadHandAssetImages, loadLeftHandAssetImages } from './handAssets';
+import { extractSquareRgbaPixels } from './imagePyramid';
+import { loadMaterialDetailImage } from './materialAssets';
+import type { PreloadedSceneAssets, SliceSceneRenderer } from './renderer';
+import { renderOfflineAudioTrack } from './soundEngine';
+import { CUSTOM_TABLE_PBR, loadPresetTableImage } from './tableAssets';
+import type {
   ExportConfig,
   ExportProgress,
-  ExportResolution,
   SoundStyle,
   TimelineSchedule,
 } from './types';
+import {
+  buildExportFilename,
+  computeExportBitrate,
+  createFastYield,
+  encodeAudioPcmToMuxer,
+  encodeMinimalSilentAudio,
+  findSupportedAudioConfig,
+  findSupportedVideoConfig,
+  formatEncoderLabel,
+  getExportDimensions,
+  isWebCodecsSupported,
+  waitForEncoderDrain,
+  type ProbedVideoConfig,
+} from './webCodecsCore';
 
-export function getExportDimensions(
-  aspectRatio: AspectRatio,
-  resolution: ExportResolution,
-): { width: number; height: number } {
-  if (aspectRatio === '9:16') {
-    return resolution === '1080'
-      ? { width: 1080, height: 1920 }
-      : { width: 720, height: 1280 };
-  }
-  return resolution === '1080'
-    ? { width: 1080, height: 1080 }
-    : { width: 720, height: 720 };
-}
-
-export function isWebCodecsSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof VideoEncoder !== 'undefined' &&
-    typeof VideoFrame !== 'undefined'
-  );
-}
-
-const H264_CODEC_CANDIDATES = [
-  'avc1.640033', // High Profile Level 5.1 (supports 1080x1920@60fps easily)
-  'avc1.640032', // High Profile Level 5.0
-  'avc1.64002a', // High Profile Level 4.2 (supports 1080x1080@60fps & 1080x1920@60fps)
-  'avc1.4d0033', // Main Profile Level 5.1
-  'avc1.4d002a', // Main Profile Level 4.2
-  'avc1.42002a', // Baseline Profile Level 4.2
-  'avc1.640028', // High Profile Level 4.0 (720p / 30fps)
-  'avc1.4d0028', // Main Profile Level 4.0
-  'avc1.42e01f', // Constrained Baseline 3.1
-];
-
-async function findSupportedVideoConfig(
-  width: number,
-  height: number,
-  fps: number,
-  bitrate: number,
-): Promise<VideoEncoderConfig | null> {
-  if (!isWebCodecsSupported()) return null;
-
-  const accelModes: HardwareAcceleration[] = ['prefer-hardware', 'no-preference'];
-
-  for (const hardwareAcceleration of accelModes) {
-    for (const codec of H264_CODEC_CANDIDATES) {
-      const config: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration,
-        avc: { format: 'avc' },
-      };
-      try {
-        const support = await VideoEncoder.isConfigSupported(config);
-        if (support.supported && support.config) {
-          return support.config;
-        }
-      } catch {
-        // Try next candidate
-      }
-    }
-  }
-  return null;
-}
-
-async function findSupportedAudioConfig(): Promise<AudioEncoderConfig | null> {
-  if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') {
-    return null;
-  }
-
-  const candidates: AudioEncoderConfig[] = [
-    { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192_000 },
-    { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 2, bitrate: 160_000 },
-    { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128_000 },
-  ];
-
-  for (const config of candidates) {
-    try {
-      const support = await AudioEncoder.isConfigSupported(config);
-      if (support.supported && support.config) {
-        return support.config;
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  return null;
-}
+export { getExportDimensions, isWebCodecsSupported };
 
 export interface ExportResult {
   blob: Blob;
@@ -111,15 +42,307 @@ export interface ExportResult {
   totalFrames: number;
   durationMs: number;
   usedWebCodecs: boolean;
+  usedWorker: boolean;
+  isHardware: boolean;
   hasAudio: boolean;
 }
 
+function canUseExportWorker(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof Worker !== 'undefined' &&
+    typeof OffscreenCanvas !== 'undefined' &&
+    typeof createImageBitmap !== 'undefined' &&
+    isWebCodecsSupported()
+  );
+}
+
+const BITMAP_OPTS: ImageBitmapOptions = {
+  premultiplyAlpha: 'none',
+  colorSpaceConversion: 'none',
+};
+
+async function createSafeBitmap(
+  source: HTMLImageElement | HTMLCanvasElement | null | undefined,
+): Promise<ImageBitmap | null> {
+  if (!source) return null;
+  try {
+    return await createImageBitmap(source, BITMAP_OPTS);
+  } catch {
+    try {
+      return await createImageBitmap(source);
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function prepareWorkerAssets(
+  sceneRenderer: SliceSceneRenderer,
+  croppedCanvas: HTMLCanvasElement,
+  schedule: TimelineSchedule,
+): Promise<{
+  sourceRgba: Uint8ClampedArray;
+  preloadedAssets: PreloadedSceneAssets;
+  transferables: Transferable[];
+}> {
+  const cfg = sceneRenderer.getSceneConfigSnapshot();
+  const sourceRgba = extractSquareRgbaPixels(croppedCanvas, schedule.maxGrid);
+
+  const customTable = cfg.tableStyle === 'custom' ? sceneRenderer.getCustomTableAsset() : null;
+  const needLeftHand = cfg.enableLeftHand && cfg.handStyle !== 'real-knife';
+
+  const [presetTable, rightHand, leftHand, matDetail] = await Promise.all([
+    cfg.tableStyle !== 'custom'
+      ? loadPresetTableImage(cfg.tableStyle).catch(() => null)
+      : Promise.resolve(null),
+    loadHandAssetImages(cfg.handStyle).catch(() => null),
+    needLeftHand ? loadLeftHandAssetImages(cfg.handStyle).catch(() => null) : Promise.resolve(null),
+    loadMaterialDetailImage(cfg.materialStyle).catch(() => null),
+  ]);
+
+  const [
+    tableBitmap,
+    handColorBitmap,
+    handShadowBitmap,
+    leftHandColorBitmap,
+    leftHandShadowBitmap,
+    matDetailBitmap,
+  ] = await Promise.all([
+    createSafeBitmap(customTable ? customTable.canvas : presetTable?.img),
+    createSafeBitmap(rightHand?.colorImg),
+    createSafeBitmap(rightHand?.shadowImg),
+    createSafeBitmap(leftHand?.colorImg),
+    createSafeBitmap(leftHand?.shadowImg),
+    createSafeBitmap(matDetail?.img),
+  ]);
+
+  const preloadedAssets: PreloadedSceneAssets = {
+    tableBitmap,
+    tablePbrParams: customTable ? CUSTOM_TABLE_PBR : presetTable?.meta.pbrParams,
+    tableBgHex: customTable ? customTable.bgHex : presetTable?.meta.bgHex,
+    handColorBitmap,
+    handShadowBitmap,
+    leftHandColorBitmap,
+    leftHandShadowBitmap,
+    matDetailBitmap,
+  };
+
+  const transferables: Transferable[] = [sourceRgba.buffer];
+  if (tableBitmap) transferables.push(tableBitmap);
+  if (handColorBitmap) transferables.push(handColorBitmap);
+  if (handShadowBitmap) transferables.push(handShadowBitmap);
+  if (leftHandColorBitmap) transferables.push(leftHandColorBitmap);
+  if (leftHandShadowBitmap) transferables.push(leftHandShadowBitmap);
+  if (matDetailBitmap) transferables.push(matDetailBitmap);
+
+  return { sourceRgba, preloadedAssets, transferables };
+}
+
+function closePreloadedBitmaps(assets: PreloadedSceneAssets): void {
+  assets.tableBitmap?.close();
+  assets.handColorBitmap?.close();
+  assets.handShadowBitmap?.close();
+  assets.leftHandColorBitmap?.close();
+  assets.leftHandShadowBitmap?.close();
+  assets.matDetailBitmap?.close();
+}
+
+async function exportViaWorker(args: {
+  sceneRenderer: SliceSceneRenderer;
+  croppedCanvas: HTMLCanvasElement;
+  schedule: TimelineSchedule;
+  exportConfig: ExportConfig;
+  probedVideo: ProbedVideoConfig;
+  audioConfig: AudioEncoderConfig | null;
+  audioPromise: Promise<AudioBuffer | null>;
+  signal: AbortSignal;
+  onProgress: (p: ExportProgress) => void;
+}): Promise<ExportResult> {
+  const {
+    sceneRenderer,
+    croppedCanvas,
+    schedule,
+    exportConfig,
+    probedVideo,
+    audioConfig,
+    audioPromise,
+    signal,
+    onProgress,
+  } = args;
+
+  const { sourceRgba, preloadedAssets, transferables } = await prepareWorkerAssets(
+    sceneRenderer,
+    croppedCanvas,
+    schedule,
+  );
+
+  if (signal.aborted) {
+    closePreloadedBitmaps(preloadedAssets);
+    throw new DOMException('Export cancelled', 'AbortError');
+  }
+
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./exportWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+  } catch (cause) {
+    closePreloadedBitmaps(preloadedAssets);
+    const err = (cause instanceof Error ? cause : new Error(String(cause))) as Error & {
+      fatalInit?: boolean;
+    };
+    err.fatalInit = true;
+    throw err;
+  }
+
+  return new Promise<ExportResult>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      settled = true;
+      signal.removeEventListener('abort', handleAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+    };
+
+    const handleAbort = () => {
+      if (settled) return;
+      try {
+        const msg: MainToWorkerMessage = { type: 'cancel' };
+        worker.postMessage(msg);
+      } catch {
+        // ignore postMessage error
+      }
+      cleanup();
+      reject(new DOMException('Export cancelled', 'AbortError'));
+    };
+
+    signal.addEventListener('abort', handleAbort, { once: true });
+
+    worker.onmessage = (ev: MessageEvent<WorkerToMainMessage>) => {
+      if (settled) return;
+      const msg = ev.data;
+
+      if (msg.type === 'progress') {
+        onProgress(msg.progress);
+        return;
+      }
+
+      if (msg.type === 'cancelled') {
+        cleanup();
+        reject(new DOMException('Export cancelled', 'AbortError'));
+        return;
+      }
+
+      if (msg.type === 'error') {
+        cleanup();
+        const err = new Error(msg.message) as Error & { fatalInit?: boolean };
+        err.fatalInit = msg.fatalInit;
+        reject(err);
+        return;
+      }
+
+      if (msg.type === 'done') {
+        const finalFps = Math.round(msg.totalFrames / Math.max(0.001, msg.durationMs / 1000));
+        onProgress({
+          phase: 'done',
+          currentFrame: msg.totalFrames,
+          totalFrames: msg.totalFrames,
+          elapsedMs: msg.durationMs,
+          etaMs: 0,
+          fpsRate: finalFps,
+          isHardware: msg.isHardware,
+          usedWorker: true,
+          encoderName: msg.encoderName,
+        });
+        cleanup();
+        resolve({
+          blob: new Blob([msg.buffer], { type: 'video/mp4' }),
+          filename: msg.filename,
+          width: msg.width,
+          height: msg.height,
+          fps: msg.fps,
+          totalFrames: msg.totalFrames,
+          durationMs: msg.durationMs,
+          usedWebCodecs: true,
+          usedWorker: true,
+          isHardware: msg.isHardware,
+          hasAudio: msg.hasAudio,
+        });
+      }
+    };
+
+    worker.onerror = (ev) => {
+      if (settled) return;
+      cleanup();
+      const err = new Error(ev.message || 'Export worker failed') as Error & {
+        fatalInit?: boolean;
+      };
+      err.fatalInit = true;
+      reject(err);
+    };
+
+    const startPayload: WorkerStartPayload = {
+      schedule,
+      exportConfig,
+      probedVideo,
+      audioConfig,
+      scene: sceneRenderer.getSceneConfigSnapshot(),
+      sourceRgba,
+      preloadedAssets,
+    };
+
+    try {
+      const startMsg: MainToWorkerMessage = { type: 'start', payload: startPayload };
+      worker.postMessage(startMsg, transferables);
+    } catch (cause) {
+      closePreloadedBitmaps(preloadedAssets);
+      cleanup();
+      const err = (cause instanceof Error ? cause : new Error(String(cause))) as Error & {
+        fatalInit?: boolean;
+      };
+      err.fatalInit = true;
+      reject(err);
+      return;
+    }
+
+    if (audioConfig) {
+      void audioPromise.then((buf) => {
+        if (settled) return;
+        try {
+          if (!buf) {
+            const emptyMsg: MainToWorkerMessage = {
+              type: 'audio',
+              payload: { sampleRate: 0, ch0: null, ch1: null },
+            };
+            worker.postMessage(emptyMsg);
+            return;
+          }
+          // Clone channel views into fresh detachable ArrayBuffers before transferring
+          const ch0 = buf.getChannelData(0).slice();
+          const ch1 = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0).slice();
+          const audioMsg: MainToWorkerMessage = {
+            type: 'audio',
+            payload: { sampleRate: buf.sampleRate, ch0, ch1 },
+          };
+          worker.postMessage(audioMsg, [ch0.buffer, ch1.buffer]);
+        } catch {
+          // Worker already terminated
+        }
+      });
+    }
+  });
+}
+
 /**
- * Deterministic frame-by-frame MP4 exporter using WebCodecs (H.264 + AAC) + mp4-muxer,
- * with automatic fallback to MediaRecorder if WebCodecs H.264 is unavailable.
+ * High-speed deterministic MP4 exporter using OffscreenCanvas Web Worker + WebCodecs (H.264 + AAC) + mp4-muxer,
+ * with automatic fallback to optimized main-thread WebCodecs and MediaRecorder.
  */
 export async function exportSliceVideo(params: {
   sceneRenderer: SliceSceneRenderer;
+  croppedCanvas?: HTMLCanvasElement | null;
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   soundStyle: SoundStyle;
@@ -130,6 +353,7 @@ export async function exportSliceVideo(params: {
 }): Promise<ExportResult> {
   const {
     sceneRenderer,
+    croppedCanvas,
     schedule,
     exportConfig,
     soundStyle,
@@ -145,14 +369,7 @@ export async function exportSliceVideo(params: {
   );
   const fps = exportConfig.fps;
   const totalFrames = Math.max(1, Math.round(schedule.duration * fps));
-  // Scale bitrate proportionally to pixel area & frame rate for crisp yet compact MP4 files
-  const pixelScale = (width * height) / (1080 * 1080);
-  const fpsScale = fps / 60;
-  const adaptiveMbps = Math.max(
-    4.5,
-    Math.min(22, exportConfig.bitrateMbps * Math.pow(pixelScale, 0.75) * (0.62 + 0.38 * fpsScale)),
-  );
-  const bitrate = Math.round(adaptiveMbps * 1_000_000);
+  const bitrate = computeExportBitrate(width, height, fps, exportConfig.bitrateMbps);
   const startWallMs = performance.now();
 
   onProgress({
@@ -163,49 +380,83 @@ export async function exportSliceVideo(params: {
     etaMs: 0,
   });
 
-  const encoderConfig = await findSupportedVideoConfig(width, height, fps, bitrate);
-  const audioConfig = soundStyle !== 'mute' ? await findSupportedAudioConfig() : null;
+  // Probe video & audio configs and await scene textures in parallel
+  const [probedVideo, audioConfig] = await Promise.all([
+    findSupportedVideoConfig(width, height, fps, bitrate),
+    soundStyle !== 'mute' ? findSupportedAudioConfig() : Promise.resolve(null),
+    sceneRenderer.waitForAssetsReady(),
+  ]);
 
-  // Pre-render sample-accurate stereo audio track offline before starting frame loop (~0.2s)
-  let audioBuffer: AudioBuffer | null = null;
-  if (encoderConfig && audioConfig && soundStyle !== 'mute') {
+  if (signal.aborted) {
+    throw new DOMException('Export cancelled', 'AbortError');
+  }
+
+  // Launch offline stereo audio synthesis immediately in parallel with GPU video rendering!
+  const activeAudioConfig = probedVideo && soundStyle !== 'mute' ? audioConfig : null;
+  const audioPromise: Promise<AudioBuffer | null> = activeAudioConfig
+    ? renderOfflineAudioTrack(schedule, soundStyle, activeAudioConfig.sampleRate).catch(() => null)
+    : Promise.resolve(null);
+
+  let lastReportedFrame = 0;
+  const trackProgress = (p: ExportProgress) => {
+    lastReportedFrame = p.currentFrame;
+    onProgress(p);
+  };
+
+  // Fast path: Isolated OffscreenCanvas Web Worker (zero UI jank, zero background-tab throttling!)
+  if (probedVideo && croppedCanvas && canUseExportWorker()) {
     try {
-      audioBuffer = await renderOfflineAudioTrack(
+      return await exportViaWorker({
+        sceneRenderer,
+        croppedCanvas,
         schedule,
-        soundStyle,
-        audioConfig.sampleRate,
-      );
-    } catch {
-      audioBuffer = null;
+        exportConfig,
+        probedVideo,
+        audioConfig: activeAudioConfig,
+        audioPromise,
+        signal,
+        onProgress: trackProgress,
+      });
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError' || signal.aborted) {
+        onProgress({
+          phase: 'cancelled',
+          currentFrame: lastReportedFrame,
+          totalFrames,
+          elapsedMs: performance.now() - startWallMs,
+          etaMs: 0,
+        });
+        throw new DOMException('Export cancelled', 'AbortError');
+      }
+      // Only fall back to main thread if Worker failed during initialization
+      if (!(err as { fatalInit?: boolean })?.fatalInit) {
+        throw err;
+      }
     }
   }
 
-  // Ensure active Nano Banana / custom tabletop texture is fully uploaded before Frame 0
-  await sceneRenderer.waitForAssetsReady();
-
-  // Resize renderer backing buffer to exact target video dimensions
+  // Fallback path: Optimized main-thread WebCodecs or MediaRecorder
   sceneRenderer.resize(width, height, exportConfig.aspectRatio);
 
   try {
-    if (encoderConfig) {
+    if (probedVideo) {
       return await exportViaWebCodecs({
         sceneRenderer,
         schedule,
         exportConfig,
-        encoderConfig,
-        audioConfig: audioBuffer ? audioConfig : null,
-        audioBuffer,
+        probedVideo,
+        audioConfig: activeAudioConfig,
+        audioPromise,
         width,
         height,
         fps,
         totalFrames,
         startWallMs,
         signal,
-        onProgress,
+        onProgress: trackProgress,
       });
     }
 
-    // Fallback: real-time MediaRecorder (still respects motion blur & target resolution)
     return await exportViaMediaRecorder({
       sceneRenderer,
       schedule,
@@ -228,9 +479,9 @@ async function exportViaWebCodecs(args: {
   sceneRenderer: SliceSceneRenderer;
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
-  encoderConfig: VideoEncoderConfig;
+  probedVideo: ProbedVideoConfig;
   audioConfig: AudioEncoderConfig | null;
-  audioBuffer: AudioBuffer | null;
+  audioPromise: Promise<AudioBuffer | null>;
   width: number;
   height: number;
   fps: number;
@@ -243,9 +494,9 @@ async function exportViaWebCodecs(args: {
     sceneRenderer,
     schedule,
     exportConfig,
-    encoderConfig,
+    probedVideo,
     audioConfig,
-    audioBuffer,
+    audioPromise,
     width,
     height,
     fps,
@@ -255,10 +506,9 @@ async function exportViaWebCodecs(args: {
     onProgress,
   } = args;
 
-  const hasAudio = Boolean(audioConfig && audioBuffer);
-  const encoderLabel = hasAudio
-    ? `WebCodecs (${encoderConfig.codec} + AAC)`
-    : `WebCodecs (${encoderConfig.codec})`;
+  const { config: encoderConfig, isHardware } = probedVideo;
+  const willMuxAudio = Boolean(audioConfig);
+  const encoderLabel = formatEncoderLabel(encoderConfig.codec, isHardware, willMuxAudio, false);
 
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
@@ -269,7 +519,7 @@ async function exportViaWebCodecs(args: {
       height,
     },
     audio:
-      hasAudio && audioConfig
+      willMuxAudio && audioConfig
         ? {
             codec: 'aac',
             numberOfChannels: audioConfig.numberOfChannels,
@@ -293,7 +543,7 @@ async function exportViaWebCodecs(args: {
   encoder.configure(encoderConfig);
 
   let audioEncoder: AudioEncoder | null = null;
-  if (hasAudio && audioConfig) {
+  if (willMuxAudio && audioConfig) {
     audioEncoder = new AudioEncoder({
       output: (chunk, meta) => {
         muxer.addAudioChunk(chunk, meta);
@@ -308,6 +558,13 @@ async function exportViaWebCodecs(args: {
   const canvas = sceneRenderer.renderer.domElement;
   const frameDurationUs = Math.round(1_000_000 / fps);
   const keyFrameInterval = fps * 2;
+  const highWater = width * height > 1_200_000 ? 6 : 8;
+  const fastYield = createFastYield();
+
+  let lastReportWall = performance.now();
+  let lastReportFrame = 0;
+  let smoothedFps = 0;
+  let hasAudioEncoded = false;
 
   try {
     for (let i = 0; i < totalFrames; i++) {
@@ -321,20 +578,15 @@ async function exportViaWebCodecs(args: {
         });
         throw new DOMException('Export cancelled', 'AbortError');
       }
-      if (encodeError) {
-        throw encodeError;
-      }
+      if (encodeError) throw encodeError;
 
-      // Apply backpressure so GPU/encoder queue never overflows RAM
-      while (encoder.encodeQueueSize > 8) {
-        if (signal.aborted) {
-          throw new DOMException('Export cancelled', 'AbortError');
-        }
-        await new Promise((r) => setTimeout(r, 8));
+      if (encoder.encodeQueueSize > highWater) {
+        await waitForEncoderDrain(encoder, highWater, signal, undefined, () => encodeError);
+        if (encodeError) throw encodeError;
       }
 
       const t = i / fps;
-      sceneRenderer.renderFrame(schedule, t, exportConfig.motionBlur, fps);
+      sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
 
       const timestamp = Math.round((i * 1_000_000) / fps);
       const frame = new VideoFrame(canvas, {
@@ -345,9 +597,16 @@ async function exportViaWebCodecs(args: {
       encoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });
       frame.close();
 
-      // Update UI progress & yield briefly to keep UI responsive
-      if (i % 3 === 0 || i === totalFrames - 1) {
-        const elapsedMs = performance.now() - startWallMs;
+      // Throttle UI progress updates to ~10 Hz (avoids React/backdrop-filter repaint storm!)
+      const now = performance.now();
+      if (now - lastReportWall >= 100 || i === totalFrames - 1) {
+        const dtSec = Math.max(0.001, (now - lastReportWall) / 1000);
+        const instantFps = (i + 1 - lastReportFrame) / dtSec;
+        smoothedFps = smoothedFps > 0 ? smoothedFps * 0.6 + instantFps * 0.4 : instantFps;
+        lastReportWall = now;
+        lastReportFrame = i + 1;
+
+        const elapsedMs = now - startWallMs;
         const avgPerFrame = elapsedMs / Math.max(1, i + 1);
         const etaMs = avgPerFrame * (totalFrames - 1 - i);
         onProgress({
@@ -356,70 +615,61 @@ async function exportViaWebCodecs(args: {
           totalFrames,
           elapsedMs,
           etaMs,
+          fpsRate: Math.round(smoothedFps),
+          isHardware,
+          usedWorker: false,
           encoderName: encoderLabel,
         });
-        await new Promise((r) => setTimeout(r, 0));
+
+        // Allow UI paint in foreground, use unthrottled MessageChannel when tab is hidden
+        if (typeof document !== 'undefined' && document.hidden) {
+          await fastYield.yieldTurn();
+        } else {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
     }
 
+    const preMuxElapsed = performance.now() - startWallMs;
     onProgress({
       phase: 'muxing',
       currentFrame: totalFrames,
       totalFrames,
-      elapsedMs: performance.now() - startWallMs,
+      elapsedMs: preMuxElapsed,
       etaMs: 0,
+      fpsRate: Math.round(totalFrames / Math.max(0.001, preMuxElapsed / 1000)),
+      isHardware,
+      usedWorker: false,
       encoderName: encoderLabel,
     });
 
-    // Encode pre-rendered stereo audio track into AAC chunks
-    if (audioEncoder && audioBuffer && audioConfig) {
-      const sampleRate = audioBuffer.sampleRate;
-      const totalSamples = audioBuffer.length;
+    // Overlap VideoEncoder flush with batched AAC encoding of pre-rendered stereo track
+    const encodeAudioTask = async (): Promise<boolean> => {
+      if (!audioEncoder || !audioConfig) return false;
+      const audioBuffer = await audioPromise;
+      if (!audioBuffer) {
+        await encodeMinimalSilentAudio(audioEncoder, audioConfig.sampleRate);
+        return false;
+      }
       const ch0 = audioBuffer.getChannelData(0);
       const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-      const chunkSize = 1024;
+      await encodeAudioPcmToMuxer({
+        audioEncoder,
+        ch0,
+        ch1,
+        sampleRate: audioBuffer.sampleRate,
+        getEncodeError: () => encodeError,
+        signal,
+      });
+      return true;
+    };
 
-      for (let offset = 0, chunkIdx = 0; offset < totalSamples; offset += chunkSize, chunkIdx++) {
-        if (signal.aborted) {
-          throw new DOMException('Export cancelled', 'AbortError');
-        }
-        if (encodeError) throw encodeError;
-
-        while (audioEncoder.encodeQueueSize > 32) {
-          if (signal.aborted) {
-            throw new DOMException('Export cancelled', 'AbortError');
-          }
-          await new Promise((r) => setTimeout(r, 4));
-        }
-
-        const count = Math.min(chunkSize, totalSamples - offset);
-        const planar = new Float32Array(count * 2);
-        planar.set(ch0.subarray(offset, offset + count), 0);
-        planar.set(ch1.subarray(offset, offset + count), count);
-
-        const audioData = new AudioData({
-          format: 'f32-planar',
-          sampleRate,
-          numberOfFrames: count,
-          numberOfChannels: 2,
-          timestamp: Math.round((offset / sampleRate) * 1_000_000),
-          data: planar,
-        });
-        audioEncoder.encode(audioData);
-        audioData.close();
-
-        if (chunkIdx % 64 === 63) {
-          await new Promise((r) => setTimeout(r, 0));
-        }
-      }
-
-      await audioEncoder.flush();
-    }
-
-    await encoder.flush();
+    const [, encodedAudio] = await Promise.all([encoder.flush(), encodeAudioTask()]);
+    hasAudioEncoded = encodedAudio;
     if (encodeError) throw encodeError;
     muxer.finalize();
   } finally {
+    fastYield.dispose();
     if (encoder.state !== 'closed') {
       encoder.close();
     }
@@ -429,10 +679,10 @@ async function exportViaWebCodecs(args: {
   }
 
   const blob = new Blob([target.buffer], { type: 'video/mp4' });
-  const ratioTag = exportConfig.aspectRatio === '9:16' ? '9x16' : '1x1';
-  const durationTag = `${Math.round(schedule.duration)}s`;
-  const filename = `slice-pixel-${ratioTag}-${width}x${height}-${fps}fps-${durationTag}.mp4`;
+  const filename = buildExportFilename(exportConfig, width, height, schedule.duration, 'mp4');
   const durationMs = performance.now() - startWallMs;
+  const finalFps = Math.round(totalFrames / Math.max(0.001, durationMs / 1000));
+  const finalLabel = formatEncoderLabel(encoderConfig.codec, isHardware, hasAudioEncoded, false);
 
   onProgress({
     phase: 'done',
@@ -440,7 +690,10 @@ async function exportViaWebCodecs(args: {
     totalFrames,
     elapsedMs: durationMs,
     etaMs: 0,
-    encoderName: encoderLabel,
+    fpsRate: finalFps,
+    isHardware,
+    usedWorker: false,
+    encoderName: finalLabel,
   });
 
   return {
@@ -452,7 +705,9 @@ async function exportViaWebCodecs(args: {
     totalFrames,
     durationMs,
     usedWebCodecs: true,
-    hasAudio,
+    usedWorker: false,
+    isHardware,
+    hasAudio: hasAudioEncoded,
   };
 }
 
@@ -513,6 +768,7 @@ async function exportViaMediaRecorder(args: {
 
   recorder.start();
   const frameIntervalMs = 1000 / fps;
+  let lastReportWall = performance.now();
 
   for (let i = 0; i < totalFrames; i++) {
     if (signal.aborted) {
@@ -522,19 +778,26 @@ async function exportViaMediaRecorder(args: {
     }
 
     const t = i / fps;
-    sceneRenderer.renderFrame(schedule, t, exportConfig.motionBlur, fps);
+    sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
     track.requestFrame?.();
 
-    const elapsedMs = performance.now() - startWallMs;
-    const avg = elapsedMs / Math.max(1, i + 1);
-    onProgress({
-      phase: 'rendering',
-      currentFrame: i + 1,
-      totalFrames,
-      elapsedMs,
-      etaMs: avg * (totalFrames - 1 - i),
-      encoderName: `MediaRecorder (${mimeType.split(';')[0]})`,
-    });
+    const now = performance.now();
+    if (now - lastReportWall >= 100 || i === totalFrames - 1) {
+      lastReportWall = now;
+      const elapsedMs = now - startWallMs;
+      const avg = elapsedMs / Math.max(1, i + 1);
+      onProgress({
+        phase: 'rendering',
+        currentFrame: i + 1,
+        totalFrames,
+        elapsedMs,
+        etaMs: avg * (totalFrames - 1 - i),
+        fpsRate: Math.round((i + 1) / Math.max(0.001, elapsedMs / 1000)),
+        isHardware: false,
+        usedWorker: false,
+        encoderName: `MediaRecorder (${mimeType.split(';')[0]})`,
+      });
+    }
 
     await new Promise((r) => setTimeout(r, Math.max(4, Math.floor(frameIntervalMs * 0.5))));
   }
@@ -544,9 +807,13 @@ async function exportViaMediaRecorder(args: {
 
   const isMp4 = mimeType.includes('mp4');
   const blob = new Blob(chunks, { type: mimeType });
-  const ratioTag = exportConfig.aspectRatio === '9:16' ? '9x16' : '1x1';
-  const durationTag = `${Math.round(schedule.duration)}s`;
-  const filename = `slice-pixel-${ratioTag}-${width}x${height}-${fps}fps-${durationTag}.${isMp4 ? 'mp4' : 'webm'}`;
+  const filename = buildExportFilename(
+    exportConfig,
+    width,
+    height,
+    schedule.duration,
+    isMp4 ? 'mp4' : 'webm',
+  );
   const durationMs = performance.now() - startWallMs;
 
   onProgress({
@@ -555,7 +822,10 @@ async function exportViaMediaRecorder(args: {
     totalFrames,
     elapsedMs: durationMs,
     etaMs: 0,
-    encoderName: `MediaRecorder`,
+    fpsRate: Math.round(totalFrames / Math.max(0.001, durationMs / 1000)),
+    isHardware: false,
+    usedWorker: false,
+    encoderName: 'MediaRecorder',
   });
 
   return {
@@ -567,6 +837,8 @@ async function exportViaMediaRecorder(args: {
     totalFrames,
     durationMs,
     usedWebCodecs: false,
+    usedWorker: false,
+    isHardware: false,
     hasAudio: false,
   };
 }

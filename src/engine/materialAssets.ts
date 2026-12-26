@@ -98,6 +98,31 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   return p;
 }
 
+export function createMaterialDetailTextureFromSource(
+  source: HTMLImageElement | ImageBitmap,
+  maxAnisotropy: number,
+): THREE.Texture {
+  const texture = new THREE.Texture(source);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+  texture.flipY = false;
+  texture.colorSpace = THREE.NoColorSpace; // Linear height/detail map centered at 0.5
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export async function loadMaterialDetailImage(
+  style: MaterialStyle,
+): Promise<{ img: HTMLImageElement; meta: MaterialDetailMeta }> {
+  const meta = getMaterialDetailMeta(style);
+  const img = await loadImage(meta.textureUrl);
+  return { img, meta };
+}
+
 /**
  * Loads a 512x512 seamless zero-mean neutral-gray macro PBR detail texture for the active block material.
  * Exact 128/255 mid-gray maps to 0.0 deviation in slabShader.ts so original pixel colors stay faithful.
@@ -106,19 +131,7 @@ export async function createMaterialDetailTexture(
   style: MaterialStyle,
   maxAnisotropy: number,
 ): Promise<{ texture: THREE.Texture; meta: MaterialDetailMeta }> {
-  const meta = getMaterialDetailMeta(style);
-  const img = await loadImage(meta.textureUrl);
-
-  const texture = new THREE.Texture(img);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.generateMipmaps = true;
-  texture.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
-  texture.flipY = false;
-  texture.colorSpace = THREE.NoColorSpace; // Linear height/detail map centered at 0.5
-  texture.needsUpdate = true;
-
+  const { img, meta } = await loadMaterialDetailImage(style);
+  const texture = createMaterialDetailTextureFromSource(img, maxAnisotropy);
   return { texture, meta };
 }

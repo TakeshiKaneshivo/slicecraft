@@ -207,6 +207,12 @@ export interface ExportProgress {
   totalFrames: number;
   elapsedMs: number;
   etaMs: number;
+  /** Real-time export throughput in frames per second */
+  fpsRate?: number;
+  /** Whether hardware-accelerated video encoding was selected */
+  isHardware?: boolean;
+  /** Whether export is running inside an isolated OffscreenCanvas Web Worker */
+  usedWorker?: boolean;
   encoderName?: string;
   errorMessage?: string;
 }

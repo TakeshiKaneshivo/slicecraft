@@ -97,7 +97,8 @@ function configureTableTexture(tex: THREE.Texture, maxAnisotropy: number): THREE
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
+  // Camera views tabletop at ~80 deg elevation; 4x anisotropy matches 16x visually with lower sampler cost
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
   tex.flipY = false;
   // Shader performs exact sRGB -> Linear decoding to match slab & post-process pipeline
   tex.colorSpace = THREE.NoColorSpace;
@@ -105,18 +106,33 @@ function configureTableTexture(tex: THREE.Texture, maxAnisotropy: number): THREE
   return tex;
 }
 
+export function createTableTextureFromSource(
+  source: HTMLImageElement | HTMLCanvasElement | ImageBitmap,
+  maxAnisotropy: number,
+): THREE.Texture {
+  return configureTableTexture(new THREE.Texture(source), maxAnisotropy);
+}
+
+export async function loadPresetTableImage(
+  id: PresetTableStyle,
+): Promise<{ img: HTMLImageElement; meta: TablePresetMeta }> {
+  const meta = getTablePreset(id);
+  const img = await loadImage(meta.textureUrl);
+  return { img, meta };
+}
+
 export async function createPresetTableTexture(
   id: PresetTableStyle,
   maxAnisotropy: number,
 ): Promise<{ texture: THREE.Texture; meta: TablePresetMeta }> {
-  const meta = getTablePreset(id);
-  const img = await loadImage(meta.textureUrl);
-  const texture = configureTableTexture(new THREE.Texture(img), maxAnisotropy);
+  const { img, meta } = await loadPresetTableImage(id);
+  const texture = createTableTextureFromSource(img, maxAnisotropy);
   return { texture, meta };
 }
 
 export interface CustomTableAsset {
   texture: THREE.CanvasTexture;
+  canvas: HTMLCanvasElement;
   bounceHex: number;
   bgHex: number;
   thumbUrl: string;
@@ -181,5 +197,5 @@ export function createCustomTableAsset(
   const texture = new THREE.CanvasTexture(canvas);
   configureTableTexture(texture, maxAnisotropy);
 
-  return { texture, bounceHex, bgHex, thumbUrl };
+  return { texture, canvas, bounceHex, bgHex, thumbUrl };
 }

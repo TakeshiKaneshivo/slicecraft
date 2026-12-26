@@ -22,7 +22,7 @@ uniform float uTableTexelSize;
 uniform vec4 uTablePbrParams; // (shininess, specStrength, reliefStrength, exposure)
 uniform vec2 uSlabHalfSize;
 uniform float uSlabHeight;
-uniform float uBoardRotY;
+uniform vec2 uBoardRotCS;
 
 varying vec3 vWorldPos;
 
@@ -108,20 +108,19 @@ void main() {
     albedo = srgbToLinear(rawCenter) * uTablePbrParams.w;
 
     float ts = uTableTexelSize * 1.35;
+    float hC = luma(rawCenter);
     float hR = luma(texture2D(uTableMap, uv + vec2(ts, 0.0)).rgb);
-    float hL = luma(texture2D(uTableMap, uv - vec2(ts, 0.0)).rgb);
     float hD = luma(texture2D(uTableMap, uv + vec2(0.0, ts)).rgb);
-    float hU = luma(texture2D(uTableMap, uv - vec2(0.0, ts)).rgb);
 
     float micro = (valueNoise(wp * 54.0) - 0.5) * 0.022;
     albedo *= (1.0 + micro);
 
     float relief = uTablePbrParams.z;
-    float dHx = (hR - hL) * 2.2 * relief;
-    float dHz = (hD - hU) * 2.2 * relief;
+    float dHx = (hR - hC) * 4.4 * relief;
+    float dHz = (hD - hC) * 4.4 * relief;
     N = normalize(vec3(-dHx, 1.0, -dHz));
 
-    specMask = clamp(0.35 + 0.65 * luma(rawCenter), 0.2, 1.0);
+    specMask = clamp(0.35 + 0.65 * hC, 0.2, 1.0);
   } else {
     albedo = proceduralOak(wp);
   }
@@ -140,9 +139,9 @@ void main() {
   float spec = (pow(NdotH, shininess) * specStrength + pow(NdotH, 10.0) * specStrength * 0.24)
              * specMask * (0.55 + 0.45 * fresnel) * lightFalloff;
 
-  // 3-layer physically grounded slab shadows rotated cleanly in sync with uBoardRotY!
-  float cb = cos(uBoardRotY);
-  float sb = sin(uBoardRotY);
+  // 3-layer physically grounded slab shadows rotated cleanly in sync with uBoardRotCS!
+  float cb = uBoardRotCS.x;
+  float sb = uBoardRotCS.y;
 
   vec2 shadowOffset = (-L.xz / max(0.25, L.y)) * uSlabHeight;
   vec2 localShadowP = toSlabLocalXZ(wp - shadowOffset, cb, sb);
@@ -173,7 +172,7 @@ export interface TableUniforms {
   [uniform: string]: THREE.IUniform<unknown>;
   uLightDir: THREE.IUniform<THREE.Vector3>;
   uKnifePos: THREE.IUniform<THREE.Vector3>;
-  uKnifeRotY: THREE.IUniform<number>;
+  uKnifeRotCS: THREE.IUniform<THREE.Vector2>;
   uKnifeVisible: THREE.IUniform<number>;
   uWristBend: THREE.IUniform<number>;
   uForearmLag: THREE.IUniform<number>;
@@ -181,12 +180,12 @@ export interface TableUniforms {
   uUseHandShadow: THREE.IUniform<number>;
   uHandBounds: THREE.IUniform<THREE.Vector4>;
   uLeftHandPos: THREE.IUniform<THREE.Vector3>;
-  uLeftHandRotY: THREE.IUniform<number>;
+  uLeftHandRotCS: THREE.IUniform<THREE.Vector2>;
   uLeftHandVisible: THREE.IUniform<number>;
   uLeftHandShadowMap: THREE.IUniform<THREE.Texture>;
   uUseLeftHandShadow: THREE.IUniform<number>;
   uLeftHandBounds: THREE.IUniform<THREE.Vector4>;
-  uBoardRotY: THREE.IUniform<number>;
+  uBoardRotCS: THREE.IUniform<THREE.Vector2>;
   uTableMap: THREE.IUniform<THREE.Texture>;
   uHasTableMap: THREE.IUniform<number>;
   uTableUvSpan: THREE.IUniform<number>;
@@ -209,7 +208,7 @@ export function createTableMaterial(
   const uniforms: TableUniforms = {
     uLightDir: sharedSlab.uLightDir,
     uKnifePos: sharedSlab.uKnifePos,
-    uKnifeRotY: sharedSlab.uKnifeRotY,
+    uKnifeRotCS: sharedSlab.uKnifeRotCS,
     uKnifeVisible: sharedSlab.uKnifeVisible,
     uWristBend: sharedSlab.uWristBend,
     uForearmLag: sharedSlab.uForearmLag,
@@ -217,12 +216,12 @@ export function createTableMaterial(
     uUseHandShadow: sharedSlab.uUseHandShadow,
     uHandBounds: sharedSlab.uHandBounds,
     uLeftHandPos: sharedSlab.uLeftHandPos,
-    uLeftHandRotY: sharedSlab.uLeftHandRotY,
+    uLeftHandRotCS: sharedSlab.uLeftHandRotCS,
     uLeftHandVisible: sharedSlab.uLeftHandVisible,
     uLeftHandShadowMap: sharedSlab.uLeftHandShadowMap,
     uUseLeftHandShadow: sharedSlab.uUseLeftHandShadow,
     uLeftHandBounds: sharedSlab.uLeftHandBounds,
-    uBoardRotY: sharedSlab.uBoardRotY,
+    uBoardRotCS: sharedSlab.uBoardRotCS,
     uTableMap: { value: placeholderTex },
     uHasTableMap: { value: 0 },
     uTableUvSpan: { value: 8.6 },

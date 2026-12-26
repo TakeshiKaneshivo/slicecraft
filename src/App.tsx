@@ -522,6 +522,7 @@ export default function App() {
     try {
       const result = await exportSliceVideo({
         sceneRenderer,
+        croppedCanvas: croppedCanvasRef.current,
         schedule,
         exportConfig: {
           ...exportConfig,

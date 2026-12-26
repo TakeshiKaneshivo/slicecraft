@@ -415,14 +415,13 @@ function downsampleRows(src: Float32Array, cols: number, rows: number): Float32A
 }
 
 /**
- * Builds the complete exact linear-light average pyramid for every binary-cut grid stage:
- * 1x1, 2x1, 2x2, 4x2, 4x4, ..., maxGrid x maxGrid.
+ * Extracts exact maxGrid x maxGrid RGBA pixel bytes from a cropped square canvas.
+ * Can be transferred zero-copy into an export Web Worker to build the GPU pyramid without DOM.
  */
-export function buildImagePyramid(
+export function extractSquareRgbaPixels(
   croppedSquareCanvas: HTMLCanvasElement,
   maxGrid: GridResolution,
-): ImagePyramid {
-  // First resample cleanly to maxGrid x maxGrid
+): Uint8ClampedArray {
   const baseCanvas = document.createElement('canvas');
   baseCanvas.width = maxGrid;
   baseCanvas.height = maxGrid;
@@ -430,13 +429,22 @@ export function buildImagePyramid(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(croppedSquareCanvas, 0, 0, maxGrid, maxGrid);
+  return ctx.getImageData(0, 0, maxGrid, maxGrid).data;
+}
 
-  const imgData = ctx.getImageData(0, 0, maxGrid, maxGrid).data;
+/**
+ * Pure DOM-free pyramid builder (safe inside OffscreenCanvas Web Workers and main thread).
+ * Builds exact linear-light average DataTextures for 1x1, 2x1, 2x2, ..., maxGrid x maxGrid.
+ */
+export function buildImagePyramidFromRgba(
+  rgba: Uint8ClampedArray,
+  maxGrid: GridResolution,
+): ImagePyramid {
   let current: Float32Array = new Float32Array(maxGrid * maxGrid * 3);
   for (let i = 0; i < maxGrid * maxGrid; i++) {
-    current[i * 3 + 0] = srgbToLinear(imgData[i * 4 + 0]);
-    current[i * 3 + 1] = srgbToLinear(imgData[i * 4 + 1]);
-    current[i * 3 + 2] = srgbToLinear(imgData[i * 4 + 2]);
+    current[i * 3 + 0] = srgbToLinear(rgba[i * 4 + 0]);
+    current[i * 3 + 1] = srgbToLinear(rgba[i * 4 + 1]);
+    current[i * 3 + 2] = srgbToLinear(rgba[i * 4 + 2]);
   }
 
   const textures = new Map<string, THREE.DataTexture>();
@@ -468,4 +476,16 @@ export function buildImagePyramid(
       textures.clear();
     },
   };
+}
+
+/**
+ * Builds the complete exact linear-light average pyramid for every binary-cut grid stage:
+ * 1x1, 2x1, 2x2, 4x2, 4x4, ..., maxGrid x maxGrid.
+ */
+export function buildImagePyramid(
+  croppedSquareCanvas: HTMLCanvasElement,
+  maxGrid: GridResolution,
+): ImagePyramid {
+  const rgba = extractSquareRgbaPixels(croppedSquareCanvas, maxGrid);
+  return buildImagePyramidFromRgba(rgba, maxGrid);
 }

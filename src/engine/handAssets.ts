@@ -106,37 +106,67 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   return p;
 }
 
-export async function createHandAssetTextures(
-  style: HandStyle,
+export function createHandTexturesFromSources(
+  colorSource: HTMLImageElement | ImageBitmap,
+  shadowSource: HTMLImageElement | ImageBitmap,
   maxAnisotropy: number,
-): Promise<{ colorTex: THREE.Texture; shadowTex: THREE.Texture; meta: HandPresetMeta }> {
-  const meta = getHandPreset(style);
-  const [colorImg, shadowImg] = await Promise.all([
-    loadImage(meta.textureUrl),
-    loadImage(meta.shadowUrl),
-  ]);
-
-  const colorTex = new THREE.Texture(colorImg);
+): { colorTex: THREE.Texture; shadowTex: THREE.Texture } {
+  const colorTex = new THREE.Texture(colorSource);
   colorTex.wrapS = THREE.ClampToEdgeWrapping;
   colorTex.wrapT = THREE.ClampToEdgeWrapping;
   colorTex.minFilter = THREE.LinearMipmapLinearFilter;
   colorTex.magFilter = THREE.LinearFilter;
   colorTex.generateMipmaps = true;
-  colorTex.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
+  colorTex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
   colorTex.flipY = false;
   colorTex.colorSpace = THREE.NoColorSpace; // Shader performs exact sRGB -> Linear
   colorTex.needsUpdate = true;
 
-  const shadowTex = new THREE.Texture(shadowImg);
+  const shadowTex = new THREE.Texture(shadowSource);
   shadowTex.wrapS = THREE.ClampToEdgeWrapping;
   shadowTex.wrapT = THREE.ClampToEdgeWrapping;
-  shadowTex.minFilter = THREE.LinearFilter;
+  // Mipmapped trilinear filtering enables smooth 1-tap distance-dependent penumbra instead of 5-tap manual blur
+  shadowTex.minFilter = THREE.LinearMipmapLinearFilter;
   shadowTex.magFilter = THREE.LinearFilter;
-  shadowTex.generateMipmaps = false;
+  shadowTex.generateMipmaps = true;
   shadowTex.flipY = false;
   shadowTex.colorSpace = THREE.NoColorSpace;
   shadowTex.needsUpdate = true;
 
+  return { colorTex, shadowTex };
+}
+
+export async function loadHandAssetImages(
+  style: HandStyle,
+): Promise<{ colorImg: HTMLImageElement; shadowImg: HTMLImageElement; meta: HandPresetMeta }> {
+  const meta = getHandPreset(style);
+  const [colorImg, shadowImg] = await Promise.all([
+    loadImage(meta.textureUrl),
+    loadImage(meta.shadowUrl),
+  ]);
+  return { colorImg, shadowImg, meta };
+}
+
+export async function loadLeftHandAssetImages(
+  style: HandStyle,
+): Promise<{ colorImg: HTMLImageElement; shadowImg: HTMLImageElement } | null> {
+  const meta = getHandPreset(style);
+  if (!meta.leftTextureUrl || !meta.leftShadowUrl) {
+    return null;
+  }
+  const [colorImg, shadowImg] = await Promise.all([
+    loadImage(meta.leftTextureUrl),
+    loadImage(meta.leftShadowUrl),
+  ]);
+  return { colorImg, shadowImg };
+}
+
+export async function createHandAssetTextures(
+  style: HandStyle,
+  maxAnisotropy: number,
+): Promise<{ colorTex: THREE.Texture; shadowTex: THREE.Texture; meta: HandPresetMeta }> {
+  const { colorImg, shadowImg, meta } = await loadHandAssetImages(style);
+  const { colorTex, shadowTex } = createHandTexturesFromSources(colorImg, shadowImg, maxAnisotropy);
   return { colorTex, shadowTex, meta };
 }
 
@@ -144,36 +174,7 @@ export async function createLeftHandAssetTextures(
   style: HandStyle,
   maxAnisotropy: number,
 ): Promise<{ colorTex: THREE.Texture; shadowTex: THREE.Texture } | null> {
-  const meta = getHandPreset(style);
-  if (!meta.leftTextureUrl || !meta.leftShadowUrl) {
-    return null;
-  }
-
-  const [colorImg, shadowImg] = await Promise.all([
-    loadImage(meta.leftTextureUrl),
-    loadImage(meta.leftShadowUrl),
-  ]);
-
-  const colorTex = new THREE.Texture(colorImg);
-  colorTex.wrapS = THREE.ClampToEdgeWrapping;
-  colorTex.wrapT = THREE.ClampToEdgeWrapping;
-  colorTex.minFilter = THREE.LinearMipmapLinearFilter;
-  colorTex.magFilter = THREE.LinearFilter;
-  colorTex.generateMipmaps = true;
-  colorTex.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
-  colorTex.flipY = false;
-  colorTex.colorSpace = THREE.NoColorSpace;
-  colorTex.needsUpdate = true;
-
-  const shadowTex = new THREE.Texture(shadowImg);
-  shadowTex.wrapS = THREE.ClampToEdgeWrapping;
-  shadowTex.wrapT = THREE.ClampToEdgeWrapping;
-  shadowTex.minFilter = THREE.LinearFilter;
-  shadowTex.magFilter = THREE.LinearFilter;
-  shadowTex.generateMipmaps = false;
-  shadowTex.flipY = false;
-  shadowTex.colorSpace = THREE.NoColorSpace;
-  shadowTex.needsUpdate = true;
-
-  return { colorTex, shadowTex };
+  const loaded = await loadLeftHandAssetImages(style);
+  if (!loaded) return null;
+  return createHandTexturesFromSources(loaded.colorImg, loaded.shadowImg, maxAnisotropy);
 }

@@ -97,7 +97,9 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
   };
 
   const progressPct =
-    exportProgress && exportProgress.totalFrames > 0
+    exportProgress &&
+    (exportProgress.phase === 'rendering' || exportProgress.phase === 'muxing') &&
+    exportProgress.totalFrames > 0
       ? Math.round((exportProgress.currentFrame / exportProgress.totalFrames) * 100)
       : 0;
 
@@ -263,15 +265,24 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-bold text-blue-700">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {exportProgress?.phase === 'muxing'
-                    ? '正在封装 MP4...'
-                    : `渲染中 ${progressPct}%`}
+                  {exportProgress?.phase === 'rendering'
+                    ? `渲染中 ${progressPct}%`
+                    : exportProgress?.phase === 'muxing'
+                      ? '正在封装 MP4...'
+                      : '准备渲染...'}
                 </span>
-                <span className="font-mono text-xs text-slate-600">
-                  {exportProgress
-                    ? `${exportProgress.currentFrame}/${exportProgress.totalFrames} · 剩余 ${formatEta(exportProgress.etaMs)}`
-                    : '初始化...'}
-                </span>
+                {exportProgress?.isHardware !== undefined && (
+                  <span
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                      exportProgress.isHardware
+                        ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700'
+                        : 'border-amber-500/30 bg-amber-500/12 text-amber-700'
+                    }`}
+                  >
+                    {exportProgress.isHardware ? '硬件加速' : '软件编码'}
+                    {exportProgress.usedWorker ? ' · 离屏' : ''}
+                  </span>
+                )}
               </div>
 
               <div className="h-2 w-full overflow-hidden rounded-full bg-blue-950/10">
@@ -279,6 +290,20 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                   className="h-full rounded-full bg-gradient-to-r from-sky-400 to-blue-600 transition-[width] duration-150"
                   style={{ width: `${Math.max(3, progressPct)}%` }}
                 />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-600">
+                <span>
+                  {exportProgress
+                    ? `${exportProgress.currentFrame}/${exportProgress.totalFrames} 帧`
+                    : '初始化...'}
+                </span>
+                <span>
+                  {exportProgress?.fpsRate ? `${exportProgress.fpsRate} fps` : '-- fps'}
+                  {exportProgress && exportProgress.phase === 'rendering'
+                    ? ` · 剩余 ${formatEta(exportProgress.etaMs)}`
+                    : ''}
+                </span>
               </div>
 
               <button
@@ -293,9 +318,27 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
           )}
 
           {exportProgress?.phase === 'done' && !isExporting && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-50/90 px-3 py-2 text-xs text-emerald-800">
-              导出完成（耗时 {(exportProgress.elapsedMs / 1000).toFixed(1)}s ·{' '}
-              {exportProgress.encoderName}），已自动触发下载。
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-50/90 px-3 py-2 text-xs text-emerald-800 space-y-0.5">
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span>
+                  导出完成（耗时 {(exportProgress.elapsedMs / 1000).toFixed(1)}s
+                  {exportProgress.fpsRate ? ` · ${exportProgress.fpsRate} fps` : ''}）
+                </span>
+                {exportProgress.isHardware !== undefined && (
+                  <span
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] ${
+                      exportProgress.isHardware
+                        ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-800'
+                        : 'border-amber-500/30 bg-amber-500/15 text-amber-800'
+                    }`}
+                  >
+                    {exportProgress.isHardware ? '硬件' : '软件'}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-emerald-700/90 truncate">
+                {exportProgress.encoderName}，已自动触发下载。
+              </div>
             </div>
           )}
 

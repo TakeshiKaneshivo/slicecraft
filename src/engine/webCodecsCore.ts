@@ -1,0 +1,409 @@
+import type { ArrayBufferTarget, Muxer } from 'mp4-muxer';
+import type { AspectRatio, ExportConfig, ExportResolution } from './types';
+
+export interface ProbedVideoConfig {
+  config: VideoEncoderConfig;
+  isHardware: boolean;
+}
+
+export function getExportDimensions(
+  aspectRatio: AspectRatio,
+  resolution: ExportResolution,
+): { width: number; height: number } {
+  if (aspectRatio === '9:16') {
+    return resolution === '1080'
+      ? { width: 1080, height: 1920 }
+      : { width: 720, height: 1280 };
+  }
+  return resolution === '1080'
+    ? { width: 1080, height: 1080 }
+    : { width: 720, height: 720 };
+}
+
+export function computeExportBitrate(
+  width: number,
+  height: number,
+  fps: number,
+  baseBitrateMbps: number,
+): number {
+  const pixelScale = (width * height) / (1080 * 1080);
+  const fpsScale = fps / 60;
+  const adaptiveMbps = Math.max(
+    4.5,
+    Math.min(22, baseBitrateMbps * Math.pow(pixelScale, 0.75) * (0.62 + 0.38 * fpsScale)),
+  );
+  return Math.round(adaptiveMbps * 1_000_000);
+}
+
+export function isWebCodecsSupported(): boolean {
+  return (
+    typeof globalThis !== 'undefined' &&
+    typeof VideoEncoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined'
+  );
+}
+
+function getOrderedH264Candidates(width: number, height: number, fps: number): string[] {
+  const mbPerFrame = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const mbPerSec = mbPerFrame * fps;
+
+  // Level 4.0 covers up to 720x1280@60 or 1080x1080@30
+  if (mbPerFrame <= 8192 && mbPerSec <= 245_760) {
+    return [
+      'avc1.640028', // High 4.0
+      'avc1.64002a', // High 4.2
+      'avc1.4d0028', // Main 4.0
+      'avc1.4d002a', // Main 4.2
+      'avc1.640032', // High 5.0
+      'avc1.640033', // High 5.1
+      'avc1.42002a', // Baseline 4.2
+      'avc1.42e01f', // Constrained Baseline 3.1
+    ];
+  }
+
+  // Level 4.2 covers 1080x1080@60 and 1080x1920@60 cleanly with widest HW compatibility
+  if (mbPerFrame <= 8704 && mbPerSec <= 522_240) {
+    return [
+      'avc1.64002a', // High 4.2
+      'avc1.640032', // High 5.0
+      'avc1.640033', // High 5.1
+      'avc1.4d002a', // Main 4.2
+      'avc1.4d0033', // Main 5.1
+      'avc1.42002a', // Baseline 4.2
+    ];
+  }
+
+  return [
+    'avc1.640033', // High 5.1
+    'avc1.640032', // High 5.0
+    'avc1.4d0033', // Main 5.1
+    'avc1.64002a', // High 4.2
+    'avc1.4d002a', // Main 4.2
+    'avc1.42002a', // Baseline 4.2
+  ];
+}
+
+const videoConfigCache = new Map<string, ProbedVideoConfig | null>();
+let cachedAudioConfig: AudioEncoderConfig | null | undefined;
+
+export async function findSupportedVideoConfig(
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number,
+): Promise<ProbedVideoConfig | null> {
+  if (!isWebCodecsSupported()) return null;
+
+  const cacheKey = `${width}x${height}@${fps}:${bitrate}`;
+  if (videoConfigCache.has(cacheKey)) {
+    return videoConfigCache.get(cacheKey) ?? null;
+  }
+
+  const codecs = getOrderedH264Candidates(width, height, fps);
+
+  // Prefer hardware acceleration + 'quality' latencyMode first:
+  // On Apple VideoToolbox, 'realtime' enables real-time QoS pacing (~25fps), whereas
+  // 'quality' runs offline batch hardware encoding at maximum throughput (~50-75fps) with better compression.
+  const profiles: Array<{
+    hardwareAcceleration: HardwareAcceleration;
+    latencyMode?: LatencyMode;
+    bitrateMode?: VideoEncoderBitrateMode;
+    isHardware: boolean;
+  }> = [
+    {
+      hardwareAcceleration: 'prefer-hardware',
+      latencyMode: 'quality',
+      bitrateMode: 'variable',
+      isHardware: true,
+    },
+    {
+      hardwareAcceleration: 'prefer-hardware',
+      isHardware: true,
+    },
+    {
+      hardwareAcceleration: 'prefer-hardware',
+      latencyMode: 'realtime',
+      bitrateMode: 'variable',
+      isHardware: true,
+    },
+    {
+      hardwareAcceleration: 'no-preference',
+      latencyMode: 'quality',
+      isHardware: false,
+    },
+    {
+      hardwareAcceleration: 'no-preference',
+      isHardware: false,
+    },
+  ];
+
+  for (const prof of profiles) {
+    for (const codec of codecs) {
+      const config: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        hardwareAcceleration: prof.hardwareAcceleration,
+        avc: { format: 'avc' },
+      };
+      if (prof.latencyMode) config.latencyMode = prof.latencyMode;
+      if (prof.bitrateMode) config.bitrateMode = prof.bitrateMode;
+
+      try {
+        const support = await VideoEncoder.isConfigSupported(config);
+        if (support.supported && support.config) {
+          const resolved: ProbedVideoConfig = {
+            config: support.config,
+            isHardware: prof.isHardware,
+          };
+          videoConfigCache.set(cacheKey, resolved);
+          return resolved;
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  videoConfigCache.set(cacheKey, null);
+  return null;
+}
+
+export async function findSupportedAudioConfig(): Promise<AudioEncoderConfig | null> {
+  if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') {
+    return null;
+  }
+  if (cachedAudioConfig !== undefined) {
+    return cachedAudioConfig;
+  }
+
+  const candidates: AudioEncoderConfig[] = [
+    { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192_000 },
+    { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 2, bitrate: 160_000 },
+    { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128_000 },
+  ];
+
+  for (const config of candidates) {
+    try {
+      const support = await AudioEncoder.isConfigSupported(config);
+      if (support.supported && support.config) {
+        cachedAudioConfig = support.config;
+        return support.config;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  cachedAudioConfig = null;
+  return null;
+}
+
+export function formatEncoderLabel(
+  codec: string,
+  isHardware: boolean,
+  hasAudio: boolean,
+  usedWorker: boolean,
+): string {
+  const accel = isHardware ? '硬件 H.264' : '软件 H.264';
+  const mode = usedWorker ? '离屏' : '主线程';
+  const audio = hasAudio ? '+AAC' : '';
+  return `${accel} (${codec}${audio} · ${mode})`;
+}
+
+export function buildExportFilename(
+  exportConfig: ExportConfig,
+  width: number,
+  height: number,
+  durationSec: number,
+  ext: 'mp4' | 'webm' = 'mp4',
+): string {
+  const ratioTag = exportConfig.aspectRatio === '9:16' ? '9x16' : '1x1';
+  const durationTag = `${Math.round(durationSec)}s`;
+  return `slice-pixel-${ratioTag}-${width}x${height}-${exportConfig.fps}fps-${durationTag}.${ext}`;
+}
+
+/**
+ * Unthrottled macrotask yield using MessageChannel (avoids HTML5 4ms clamp & 1000ms background tab throttle).
+ */
+export function createFastYield(): { yieldTurn: () => Promise<void>; dispose: () => void } {
+  if (typeof MessageChannel === 'undefined') {
+    return {
+      yieldTurn: () => new Promise((r) => setTimeout(r, 0)),
+      dispose: () => {},
+    };
+  }
+  const channel = new MessageChannel();
+  let resolver: (() => void) | null = null;
+  channel.port1.onmessage = () => {
+    const fn = resolver;
+    resolver = null;
+    fn?.();
+  };
+  return {
+    yieldTurn: () =>
+      new Promise<void>((resolve) => {
+        resolver = resolve;
+        channel.port2.postMessage(null);
+      }),
+    dispose: () => {
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      channel.port2.close();
+    },
+  };
+}
+
+/**
+ * Event-driven WebCodecs backpressure using native `dequeue` events (zero polling sleep!).
+ * Loops safely until queue <= maxQueueSize, encoder leaves configured state, an encode error occurs, or aborted.
+ */
+export async function waitForEncoderDrain(
+  encoder: VideoEncoder | AudioEncoder,
+  maxQueueSize: number,
+  signal?: AbortSignal,
+  isAborted?: () => boolean,
+  getEncodeError?: () => Error | null,
+): Promise<void> {
+  while (encoder.encodeQueueSize > maxQueueSize) {
+    if (isAborted?.() || signal?.aborted) {
+      throw new DOMException('Export cancelled', 'AbortError');
+    }
+    const err = getEncodeError?.();
+    if (err) throw err;
+    if (encoder.state !== 'configured') return;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+
+      const cleanup = () => {
+        settled = true;
+        encoder.removeEventListener('dequeue', onDequeue);
+        signal?.removeEventListener('abort', onAbort);
+        clearTimeout(safetyTimer);
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        cleanup();
+        reject(new DOMException('Export cancelled', 'AbortError'));
+      };
+
+      const onDequeue = () => {
+        if (settled) return;
+        if (isAborted?.() || signal?.aborted) {
+          onAbort();
+          return;
+        }
+        if (
+          encoder.encodeQueueSize <= maxQueueSize ||
+          encoder.state !== 'configured' ||
+          getEncodeError?.()
+        ) {
+          cleanup();
+          resolve();
+        }
+      };
+
+      // Periodic wake-up so slow software encoders or late errors never deadlock while still enforcing backpressure
+      const safetyTimer = setTimeout(() => {
+        if (settled) return;
+        if (isAborted?.() || signal?.aborted) {
+          onAbort();
+          return;
+        }
+        cleanup();
+        resolve();
+      }, 150);
+
+      encoder.addEventListener('dequeue', onDequeue);
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      // Re-check immediately in case queue drained before listener attached
+      if (
+        encoder.encodeQueueSize <= maxQueueSize ||
+        encoder.state !== 'configured' ||
+        getEncodeError?.()
+      ) {
+        cleanup();
+        resolve();
+      }
+    });
+  }
+}
+
+/**
+ * Encodes stereo planar Float32 PCM channels into AAC chunks using large 16384-sample batches
+ * (16x fewer WebCodecs calls than 1024-sample slices) with a single reused staging buffer.
+ */
+export async function encodeAudioPcmToMuxer(params: {
+  audioEncoder: AudioEncoder;
+  ch0: Float32Array;
+  ch1: Float32Array;
+  sampleRate: number;
+  getEncodeError: () => Error | null;
+  signal?: AbortSignal;
+  isAborted?: () => boolean;
+}): Promise<void> {
+  const { audioEncoder, ch0, ch1, sampleRate, getEncodeError, signal, isAborted } = params;
+  const totalSamples = Math.min(ch0.length, ch1.length);
+  if (totalSamples <= 0) return;
+
+  const chunkSize = 16384; // 16 * 1024 exact AAC frames
+  const reusablePlanar = new Float32Array(chunkSize * 2);
+
+  for (let offset = 0; offset < totalSamples; offset += chunkSize) {
+    if (isAborted?.() || signal?.aborted) {
+      throw new DOMException('Export cancelled', 'AbortError');
+    }
+    const err = getEncodeError();
+    if (err) throw err;
+
+    await waitForEncoderDrain(audioEncoder, 16, signal, isAborted, getEncodeError);
+
+    const count = Math.min(chunkSize, totalSamples - offset);
+    const planar = count === chunkSize ? reusablePlanar : new Float32Array(count * 2);
+    planar.set(ch0.subarray(offset, offset + count), 0);
+    planar.set(ch1.subarray(offset, offset + count), count);
+
+    const audioData = new AudioData({
+      format: 'f32-planar',
+      sampleRate,
+      numberOfFrames: count,
+      numberOfChannels: 2,
+      timestamp: Math.round((offset / sampleRate) * 1_000_000),
+      data: planar,
+    });
+    audioEncoder.encode(audioData);
+    audioData.close();
+  }
+
+  await audioEncoder.flush();
+}
+
+/**
+ * Emits a single minimal silent stereo AAC frame so an already-declared MP4 audio track
+ * always receives valid decoderSpecificConfig (esds) even if offline audio synthesis failed.
+ */
+export async function encodeMinimalSilentAudio(
+  audioEncoder: AudioEncoder,
+  sampleRate: number,
+): Promise<void> {
+  const frames = 1024;
+  const silent = new Float32Array(frames * 2);
+  const audioData = new AudioData({
+    format: 'f32-planar',
+    sampleRate,
+    numberOfFrames: frames,
+    numberOfChannels: 2,
+    timestamp: 0,
+    data: silent,
+  });
+  audioEncoder.encode(audioData);
+  audioData.close();
+  await audioEncoder.flush();
+}
+
+export type Mp4ArrayMuxer = Muxer<ArrayBufferTarget>;
