@@ -100,10 +100,45 @@ vec3 srgbToLinear(vec3 c) {
 void main() {
   if (uHasHandMap < 0.5) discard;
 
-  vec4 raw = texture2D(uHandMap, vImgUv);
-  if (raw.a < 0.015) discard;
+  // All texture taps use constant UV offsets in 100% uniform control flow (zero 2x2 quad mip-LOD divergence!)
+  float pxTexel = length(vec2(dFdx(vImgUv.x), dFdy(vImgUv.x))) * 832.0;
+  vec2 t = vec2(1.0 / 832.0, 1.0 / 1488.0);
 
-  vec3 col = srgbToLinear(raw.rgb);
+  vec4 raw = texture2D(uHandMap, vImgUv);
+  vec4 sR  = texture2D(uHandMap, vImgUv + vec2( t.x * 2.2,  0.0));
+  vec4 sL  = texture2D(uHandMap, vImgUv + vec2(-t.x * 2.2,  0.0));
+  vec4 sD  = texture2D(uHandMap, vImgUv + vec2( 0.0,  t.y * 2.2));
+  vec4 sU  = texture2D(uHandMap, vImgUv + vec2( 0.0, -t.y * 2.2));
+  float aDR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.5,  t.y * 1.5)).a;
+  float aDL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.5,  t.y * 1.5)).a;
+  float aUR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.5, -t.y * 1.5)).a;
+  float aUL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.5, -t.y * 1.5)).a;
+
+  // Smooth out 2x2-quantized cutout staircases & warm edge halo on hand/finger silhouette (v > 0.28)
+  // while leaving the narrow 2-texel steel knife blade tip (v < 0.28) 100% razor-sharp!
+  float handRegion = smoothstep(0.26, 0.30, vImgUv.y);
+  float aSum = raw.a * 0.22 + (aDR + aDL + aUR + aUL) * 0.115 + (sR.a + sL.a + sD.a + sU.a) * 0.08;
+  float aaW = clamp(pxTexel * 0.11, 0.04, 0.12);
+  float smoothA = smoothstep(0.56 - aaW, 0.56 + aaW, aSum);
+  float alpha = mix(raw.a, smoothA, handRegion);
+
+  if (alpha < 0.015) discard;
+
+  // Pure-ALU inward de-fringe from already-sampled solid interior cardinal taps (no divergent texture reads!)
+  vec3 rawRgb = raw.rgb;
+  if (handRegion > 0.01 && aSum < 0.98) {
+    float wL = step(0.95, sL.a) * max(0.0, sL.a - sR.a);
+    float wR = step(0.95, sR.a) * max(0.0, sR.a - sL.a);
+    float wU = step(0.95, sU.a) * max(0.0, sU.a - sD.a);
+    float wD = step(0.95, sD.a) * max(0.0, sD.a - sU.a);
+    float wTot = wL + wR + wU + wD;
+    if (wTot > 0.05) {
+      vec3 inwardRgb = (sL.rgb * wL + sR.rgb * wR + sU.rgb * wU + sD.rgb * wD) / wTot;
+      rawRgb = mix(rawRgb, inwardRgb, smoothstep(0.98, 0.65, aSum) * handRegion);
+    }
+  }
+
+  vec3 col = srgbToLinear(rawRgb);
 
   // Subtle dynamic 3D studio shading response as hand lifts, rocks, or tilts
   vec3 N = normalize(vWorldNormal);
@@ -116,20 +151,23 @@ void main() {
   float angleMod = 1.0 + clamp(uPitch * 0.10 - uRoll * 0.14, -0.08, 0.09);
   col *= lightMod * angleMod;
 
-  // Tactile knuckle tension sheen when index finger presses onto blade spine
-  col += vec3(0.055, 0.045, 0.038) * vPressGlow;
+  // Subtle physically-scaled knuckle tension lift (proportional to albedo so black nitrile gloves never wash out to gray!)
+  col *= 1.0 + 0.12 * vPressGlow;
 
-  // Dynamic brushed-steel glint travelling along the narrow steel blade spine & flat when flicking/rolling
-  float bladeBand = (1.0 - smoothstep(0.009, 0.026, abs(vImgUv.x - 0.5)))
+  // Dynamic brushed-steel glint strictly confined to the bright narrow steel blade (never bleeding onto dark glove fingers!)
+  float rawLuma = dot(rawRgb, vec3(0.299, 0.587, 0.114));
+  float steelMask = smoothstep(0.22, 0.44, rawLuma);
+  float bladeBand = (1.0 - smoothstep(0.006, 0.011, abs(vImgUv.x - 0.5)))
                   * smoothstep(0.055, 0.095, vImgUv.y)
-                  * (1.0 - smoothstep(0.38, 0.44, vImgUv.y));
+                  * (1.0 - smoothstep(0.38, 0.44, vImgUv.y))
+                  * steelMask;
   float glintPos = 0.22 + uRoll * 0.44 + uPitch * 0.26;
   float sweptGlint = exp(-pow((vImgUv.y - glintPos) * 10.5, 2.0));
   float baseGlint = pow(max(dot(N, H), 0.0), 36.0) * 0.34;
   float flickGlint = sweptGlint * (0.28 + 1.05 * clamp(uFlickFlash, 0.0, 1.0));
   col += vec3(1.0, 0.98, 0.94) * (baseGlint + flickGlint) * bladeBand;
 
-  gl_FragColor = vec4(max(col, vec3(0.0)), raw.a);
+  gl_FragColor = vec4(max(col, vec3(0.0)), alpha);
 }
 `;
 
@@ -197,12 +235,46 @@ vec3 srgbToLinear(vec3 c) {
 void main() {
   if (uHasHandMap < 0.5 || uOpacity < 0.005) discard;
 
-  vec4 raw = texture2D(uHandMap, vImgUv);
-  if (raw.a < 0.015) discard;
+  // All texture taps use constant UV offsets in 100% uniform control flow (zero 2x2 quad mip-LOD divergence!)
+  float pxTexel = length(vec2(dFdx(vImgUv.x), dFdy(vImgUv.x))) * 640.0;
+  vec2 t = vec2(1.0 / 640.0, 1.0 / 1144.0);
 
-  vec3 col = srgbToLinear(raw.rgb);
-  // Warm studio contrast & color balance matching the foreground right hand/glove
-  col = pow(max(col, vec3(0.0)), vec3(1.12)) * vec3(1.07, 1.00, 0.92);
+  vec4 raw = texture2D(uHandMap, vImgUv);
+  vec4 sR  = texture2D(uHandMap, vImgUv + vec2( t.x * 1.8,  0.0));
+  vec4 sL  = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.8,  0.0));
+  vec4 sD  = texture2D(uHandMap, vImgUv + vec2( 0.0,  t.y * 1.8));
+  vec4 sU  = texture2D(uHandMap, vImgUv + vec2( 0.0, -t.y * 1.8));
+  float aDR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.2,  t.y * 1.2)).a;
+  float aDL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.2,  t.y * 1.2)).a;
+  float aUR = texture2D(uHandMap, vImgUv + vec2( t.x * 1.2, -t.y * 1.2)).a;
+  float aUL = texture2D(uHandMap, vImgUv + vec2(-t.x * 1.2, -t.y * 1.2)).a;
+
+  float aSum = raw.a * 0.24 + (aDR + aDL + aUR + aUL) * 0.105 + (sR.a + sL.a + sD.a + sU.a) * 0.085;
+  float aaW = clamp(pxTexel * 0.11, 0.04, 0.12);
+  float alpha = smoothstep(0.54 - aaW, 0.54 + aaW, aSum);
+
+  if (alpha < 0.015) discard;
+
+  vec3 rawRgb = raw.rgb;
+  if (aSum < 0.98) {
+    float wL = step(0.95, sL.a) * max(0.0, sL.a - sR.a);
+    float wR = step(0.95, sR.a) * max(0.0, sR.a - sL.a);
+    float wU = step(0.95, sU.a) * max(0.0, sU.a - sD.a);
+    float wD = step(0.95, sD.a) * max(0.0, sD.a - sU.a);
+    float wTot = wL + wR + wU + wD;
+    if (wTot > 0.05) {
+      vec3 inwardRgb = (sL.rgb * wL + sR.rgb * wR + sU.rgb * wU + sD.rgb * wD) / wTot;
+      rawRgb = mix(rawRgb, inwardRgb, smoothstep(0.98, 0.65, aSum));
+    }
+  }
+
+  vec3 col = srgbToLinear(rawRgb);
+  // Apply warm skin-tone balance ONLY to chromatic bare-skin pixels; keep neutral black nitrile & cuff accurate!
+  float maxC = max(rawRgb.r, max(rawRgb.g, rawRgb.b));
+  float minC = min(rawRgb.r, min(rawRgb.g, rawRgb.b));
+  float skinMask = smoothstep(0.06, 0.16, maxC - minC);
+  vec3 skinBalanced = pow(max(col, vec3(0.0)), vec3(1.12)) * vec3(1.07, 1.00, 0.92);
+  col = mix(col, skinBalanced, skinMask);
 
   vec3 N = normalize(vWorldNormal);
   vec3 L = normalize(uLightDir);
@@ -210,11 +282,11 @@ void main() {
   vec3 H = normalize(L + V);
   float NdotL = clamp(dot(N, L), 0.28, 1.0);
   float lightMod = 0.88 + 0.17 * NdotL + 0.04 * clamp(uLiftHeight, 0.0, 1.0);
-  // Subtle studio knuckle sheen (lifts black nitrile glove wrinkles & skin highlights naturally)
-  float sheen = pow(max(dot(N, H), 0.0), 26.0) * 0.075;
-  col = col * lightMod + vec3(1.0, 0.97, 0.93) * sheen;
+  // Subtle albedo-proportional studio sheen (matches right black nitrile glove without washing it out to gray!)
+  float sheen = pow(max(dot(N, H), 0.0), 32.0);
+  col = col * lightMod * (1.0 + 0.12 * sheen) + vec3(1.0, 0.98, 0.96) * pow(max(dot(N, H), 0.0), 56.0) * 0.004;
 
-  gl_FragColor = vec4(max(col, vec3(0.0)), raw.a * uOpacity);
+  gl_FragColor = vec4(max(col, vec3(0.0)), alpha * uOpacity);
 }
 `;
 

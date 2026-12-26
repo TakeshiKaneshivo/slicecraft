@@ -1347,15 +1347,15 @@ function evaluateLeftHand(
   const knifeWorldX = knife.x + Math.sin(totalRotY) * knife.drawOffset;
   const knifeWorldZ = knife.z + Math.cos(totalRotY) * knife.drawOffset;
 
-  const offX = -4.25;
-  const offZ = 2.65;
+  const offX = -4.95;
+  const offZ = 3.45;
   const offRotY = -0.82;
   const breath = handBreath(t + 1.1) * humanizeGain;
 
-  const computeSteadyPose = (p: CutPass): { x: number; y: number; z: number; rotY: number; pinch: number; presence: number } => {
-    // Presence: 1.0 for R1..R4 (1..8 cuts), 0.72 pulled back on R5 (16 cuts), 0 withdrawn on 32+ ultra-dense passes
+  const computeSteadyPose = (p: CutPass): { x: number; y: number; z: number; rotY: number; pinch: number; active: boolean } => {
+    // Active on R1..R5 (1..16 cuts, pulled slightly back on 16-cut passes), physically withdrawn off-frame on 32+ passes
     if (p.numCuts >= 32) {
-      return { x: offX, y: SLAB_HEIGHT + 0.22, z: offZ, rotY: offRotY, pinch: 0, presence: 0 };
+      return { x: offX, y: SLAB_HEIGHT + 0.22, z: offZ, rotY: offRotY, pinch: 0, active: false };
     }
 
     const isHorizontalWrist = turnMode === 'wrist-turn' && p.axis === 'horizontal';
@@ -1369,7 +1369,7 @@ function evaluateLeftHand(
         z: safeZ,
         rotY: -0.80,
         pinch: clamp(0.32 + knife.indexPress * 0.45, 0.2, 0.85),
-        presence: p.numCuts >= 16 ? 0.85 : 1.0,
+        active: true,
       };
     }
 
@@ -1389,7 +1389,7 @@ function evaluateLeftHand(
       z,
       rotY,
       pinch,
-      presence: p.numCuts >= 16 ? 0.85 : 1.0,
+      active: true,
     };
   };
 
@@ -1397,14 +1397,13 @@ function evaluateLeftHand(
     const p = raw.pass;
     const sp = computeSteadyPose(p);
 
-    // Smooth entry on very first pass (first 0.35s)
+    // Smooth physical slide-in from off-frame on very first pass (always 100% opaque — never ghostly!)
     let entryBlend = 1.0;
     if (p.index === 0) {
       entryBlend = smoothstep((t - p.startTime) / 0.36);
     }
 
-    // Smooth graceful withdrawal at start of first 32-cut dense sweep (if not in board-turn gap)
-    if (sp.presence < 0.01) {
+    if (!sp.active || entryBlend <= 0.005) {
       return {
         x: offX,
         y: SLAB_HEIGHT + 0.24,
@@ -1429,8 +1428,8 @@ function evaluateLeftHand(
       rotY,
       pinch: sp.pinch * entryBlend,
       wristBend: breath * 0.08,
-      opacity: clamp(entryBlend * sp.presence, 0, 1),
-      visible: entryBlend > 0.01,
+      opacity: 1,
+      visible: true,
     };
   }
 
@@ -1442,25 +1441,38 @@ function evaluateLeftHand(
     const nextPose = computeSteadyPose(raw.nextPass);
 
     if (turnMode === 'board-turn') {
-      // Left hand glides in cleanly onto slab edge and physically pivots the block 90°!
+      // Left hand physically glides in from off-frame onto slab edge, pivots block 90°, and glides back out opaque!
       const isTurningCW = raw.nextPass.axis === 'horizontal';
       const engage = smoothstep(u / 0.24) * smoothstep((1 - u) / 0.24);
+      const isVisible = prevPose.active || nextPose.active || engage > 0.005;
+      if (!isVisible) {
+        return {
+          x: offX,
+          y: SLAB_HEIGHT + 0.24,
+          z: offZ,
+          rotY: offRotY,
+          pinch: 0,
+          wristBend: 0,
+          opacity: 0,
+          visible: false,
+        };
+      }
+
       const turnX = -1.42 + 0.22 * arc;
       const turnZ = isTurningCW ? lerp(0.76, 0.08, eu) : lerp(0.08, 0.76, eu);
       const turnRotY = isTurningCW ? lerp(-0.52, -0.22, eu) : lerp(-0.22, -0.52, eu);
 
-      const baseFromX = prevPose.presence > 0.1 ? prevPose.x : offX;
-      const baseFromZ = prevPose.presence > 0.1 ? prevPose.z : offZ;
-      const baseFromRot = prevPose.presence > 0.1 ? prevPose.rotY : offRotY;
-      const baseToX = nextPose.presence > 0.1 ? nextPose.x : offX;
-      const baseToZ = nextPose.presence > 0.1 ? nextPose.z : offZ;
-      const baseToRot = nextPose.presence > 0.1 ? nextPose.rotY : offRotY;
+      const baseFromX = prevPose.active ? prevPose.x : offX;
+      const baseFromZ = prevPose.active ? prevPose.z : offZ;
+      const baseFromRot = prevPose.active ? prevPose.rotY : offRotY;
+      const baseToX = nextPose.active ? nextPose.x : offX;
+      const baseToZ = nextPose.active ? nextPose.z : offZ;
+      const baseToRot = nextPose.active ? nextPose.rotY : offRotY;
 
       const x = lerp(lerp(baseFromX, baseToX, eu), turnX, engage);
       const z = lerp(lerp(baseFromZ, baseToZ, eu), turnZ, engage);
       const rotY = lerp(lerp(baseFromRot, baseToRot, eu), turnRotY, engage);
       const y = SLAB_HEIGHT + 0.03 + 0.12 * (1 - engage);
-      const presence = Math.max(lerp(prevPose.presence, nextPose.presence, eu), engage);
 
       return {
         x,
@@ -1469,14 +1481,13 @@ function evaluateLeftHand(
         rotY,
         pinch: 0.82 * engage,
         wristBend: (isTurningCW ? -0.14 : 0.14) * arc * humanizeGain,
-        opacity: clamp(presence, 0, 1),
-        visible: presence > 0.02,
+        opacity: 1,
+        visible: true,
       };
     }
 
-    // Wrist-turn gap: smooth hand reposition or gentle exit before 32+ dense sweeps
-    const presence = lerp(prevPose.presence, nextPose.presence, eu);
-    if (presence < 0.02) {
+    // Wrist-turn gap: physically slide off-screen before 32+ dense sweeps (100% opaque, never ghost-fade!)
+    if (!prevPose.active && !nextPose.active) {
       return {
         x: offX,
         y: SLAB_HEIGHT + 0.24,
@@ -1488,6 +1499,10 @@ function evaluateLeftHand(
         visible: false,
       };
     }
+    const stillVisible =
+      (prevPose.active && nextPose.active) ||
+      (prevPose.active && eu < 0.995) ||
+      (nextPose.active && eu > 0.005);
     return {
       x: lerp(prevPose.x, nextPose.x, eu) - 0.18 * arc,
       y: lerp(prevPose.y, nextPose.y, eu) + 0.14 * arc,
@@ -1495,12 +1510,12 @@ function evaluateLeftHand(
       rotY: lerp(prevPose.rotY, nextPose.rotY, eu),
       pinch: lerp(prevPose.pinch, nextPose.pinch, eu) * (1 - 0.6 * arc),
       wristBend: breath * 0.08,
-      opacity: clamp(presence, 0, 1),
-      visible: true,
+      opacity: stillVisible ? 1 : 0,
+      visible: stillVisible,
     };
   }
 
-  // Outro: in board-turn mode, left hand gently straightens completed slab from -90° back to 0° then glides off!
+  // Outro: in board-turn mode, left hand physically glides in to straighten completed slab then slides off-frame opaque!
   const exitElapsed = t - raw.pass.endTime;
   if (turnMode === 'board-turn' && raw.pass.axis === 'horizontal') {
     const turnDur = 0.68;
@@ -1510,6 +1525,7 @@ function evaluateLeftHand(
         const u = clamp(exitElapsed / turnDur, 0, 1);
         const eu = easeInOutCubic(u);
         const engage = smoothstep(u / 0.22);
+        const show = engage > 0.005;
         return {
           x: lerp(offX, -1.78 + 0.18 * Math.sin(u * Math.PI), engage),
           y: lerp(SLAB_HEIGHT + 0.22, SLAB_HEIGHT + 0.03, engage),
@@ -1517,12 +1533,13 @@ function evaluateLeftHand(
           rotY: lerp(offRotY, lerp(-0.34, -0.74, eu), engage),
           pinch: 0.78 * engage * (1 - 0.3 * u),
           wristBend: 0.12 * Math.sin(u * Math.PI) * humanizeGain,
-          opacity: engage,
-          visible: engage > 0.02,
+          opacity: show ? 1 : 0,
+          visible: show,
         };
       }
       const w = clamp((exitElapsed - turnDur) / withdrawDur, 0, 1);
       const ew = smoothstep(w);
+      const show = ew < 0.995;
       return {
         x: lerp(-1.78, offX, ew),
         y: lerp(SLAB_HEIGHT + 0.03, SLAB_HEIGHT + 0.32, ew),
@@ -1530,8 +1547,8 @@ function evaluateLeftHand(
         rotY: lerp(-0.74, offRotY, ew),
         pinch: 0.4 * (1 - ew),
         wristBend: 0,
-        opacity: 1 - ew,
-        visible: ew < 0.98,
+        opacity: show ? 1 : 0,
+        visible: show,
       };
     }
   }

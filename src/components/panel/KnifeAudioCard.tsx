@@ -245,7 +245,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
       {/* Custom L2/E3 Crystal Glass Sound Picker + Dedicated Audition Button */}
       <div className="space-y-1">
         <span className="text-xs font-medium text-slate-600 block">
-          落刀 ASMR 音效（同步混入 MP4）
+          落刀音效
         </span>
 
         <div ref={soundMenuRef} className="relative flex items-center gap-1.5">
@@ -276,7 +276,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
           {soundMenuOpen && (
             <div
               role="listbox"
-              aria-label="落刀 ASMR 音效列表"
+              aria-label="落刀音效列表"
               className="liquid-glass absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-2xl p-1.5 shadow-xl max-h-[340px] overflow-y-auto liquid-scroll"
             >
               <div className="relative z-10 flex flex-col gap-1">
@@ -332,7 +332,12 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
                           {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
                         </div>
                       </div>
-                      <p className="text-xs text-slate-500 leading-snug mt-0.5">{opt.desc}</p>
+                      <p
+                        title={opt.desc}
+                        className="text-xs text-slate-500 leading-snug mt-0.5 truncate"
+                      >
+                        {opt.desc}
+                      </p>
                     </div>
                   );
                 })}
