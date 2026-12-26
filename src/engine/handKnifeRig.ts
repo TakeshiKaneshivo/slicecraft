@@ -315,7 +315,9 @@ export function createPhotorealHandRig(
     vertexShader: HAND_RIG_VERTEX,
     fragmentShader: HAND_RIG_FRAGMENT,
     transparent: true,
-    depthTest: true,
+    // 2.5D overhead hand+knife cutout always composites above slab & table via renderOrder (10 > 9 > opaque);
+    // disabling depthTest prevents pitch/roll tip tilt from being clipped by the slab top plane (y = SLAB_HEIGHT).
+    depthTest: false,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -397,7 +399,9 @@ export function createHelperHandRig(
     vertexShader: LEFT_HAND_VERTEX,
     fragmentShader: LEFT_HAND_FRAGMENT,
     transparent: true,
-    depthTest: true,
+    // Keep left stabilizing hand strictly above opaque slab & table (renderOrder = 9, beneath right hand = 10)
+    // so cat-claw fingertip pinch never depth-clips into the slab top surface.
+    depthTest: false,
     depthWrite: false,
     side: THREE.DoubleSide,
   });

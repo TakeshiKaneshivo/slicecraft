@@ -28,13 +28,40 @@ import {
   type SoundStyle,
 } from './engine/types';
 
-function getPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
+function getDefaultPreviewDimensions(aspectRatio: AnimationConfig['aspectRatio']): {
   width: number;
   height: number;
 } {
   return aspectRatio === '9:16'
     ? { width: 720, height: 1280 }
     : { width: 960, height: 960 };
+}
+
+function measurePreviewDimensions(
+  canvas: HTMLCanvasElement | null,
+  aspectRatio: AnimationConfig['aspectRatio'],
+): { width: number; height: number } {
+  const fallback = getDefaultPreviewDimensions(aspectRatio);
+  if (!canvas) return fallback;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 32 || rect.height < 32) return fallback;
+
+  // Match physical screen pixels 1:1 (capped at 2x DPR & 1440px max side) to eliminate CSS resampling moire
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let targetW = Math.round(rect.width * dpr);
+  let targetH = Math.round(rect.height * dpr);
+
+  if (aspectRatio === '9:16') {
+    const clampedH = Math.max(640, Math.min(1440, targetH));
+    targetH = clampedH & ~1;
+    targetW = Math.round((targetH * 9) / 16) & ~1;
+  } else {
+    const side = Math.max(480, Math.min(1440, Math.max(targetW, targetH))) & ~1;
+    targetW = side;
+    targetH = side;
+  }
+
+  return { width: Math.max(32, targetW), height: Math.max(32, targetH) };
 }
 
 export default function App() {
@@ -92,6 +119,9 @@ export default function App() {
   const hasCustomImageRef = useRef(false);
   const maxGridRef = useRef(animConfig.maxGrid);
   maxGridRef.current = animConfig.maxGrid;
+  const aspectRatioRef = useRef(animConfig.aspectRatio);
+  aspectRatioRef.current = animConfig.aspectRatio;
+  const previewDimsRef = useRef(getDefaultPreviewDimensions(animConfig.aspectRatio));
   const lastSoundStyleRef = useRef<SoundStyle>('bamboo');
 
   const schedule = useMemo(
@@ -175,7 +205,8 @@ export default function App() {
       animConfig.turnMode,
       animConfig.enableLeftHand,
     );
-    const dims = getPreviewDimensions(animConfig.aspectRatio);
+    const dims = measurePreviewDimensions(canvas, animConfig.aspectRatio);
+    previewDimsRef.current = dims;
     sceneRenderer.resize(dims.width, dims.height, animConfig.aspectRatio);
     rendererRef.current = sceneRenderer;
 
@@ -242,11 +273,40 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Keep preview canvas backing resolution locked 1:1 to physical display pixels (eliminates CSS resampling moire)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const syncPreviewResolution = () => {
+      const r = rendererRef.current;
+      if (!r || isExportingRef.current) return;
+      const ratio = aspectRatioRef.current;
+      const dims = measurePreviewDimensions(canvas, ratio);
+      const prev = previewDimsRef.current;
+      if (dims.width === prev.width && dims.height === prev.height) return;
+      previewDimsRef.current = dims;
+      r.resize(dims.width, dims.height, ratio);
+      const st = r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
+      setStageLabel(st.stageLabel);
+    };
+
+    const ro = new ResizeObserver(syncPreviewResolution);
+    ro.observe(canvas);
+    window.addEventListener('resize', syncPreviewResolution);
+
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncPreviewResolution);
+    };
+  }, []);
+
   // Update renderer when aspectRatio changes
   useEffect(() => {
     const r = rendererRef.current;
     if (!r || isExportingRef.current) return;
-    const dims = getPreviewDimensions(animConfig.aspectRatio);
+    const dims = measurePreviewDimensions(canvasRef.current, animConfig.aspectRatio);
+    previewDimsRef.current = dims;
     r.resize(dims.width, dims.height, animConfig.aspectRatio);
     const st = r.renderFrame(schedule, timeRef.current, 1, 60);
     setStageLabel(st.stageLabel);
@@ -510,7 +570,8 @@ export default function App() {
     const abortController = new AbortController();
     exportAbortRef.current = abortController;
 
-    const previewDims = getPreviewDimensions(animConfig.aspectRatio);
+    const previewDims = measurePreviewDimensions(canvasRef.current, animConfig.aspectRatio);
+    previewDimsRef.current = previewDims;
 
     try {
       const result = await exportSliceVideo({

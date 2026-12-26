@@ -202,9 +202,10 @@ export function getMaterialStyleIndex(style: MaterialStyle): number {
 }
 
 /**
- * Precomputes grid- and material-dependent tight-seam micro-bevel constants on the CPU once per
- * state update so SLAB_TOP_FRAGMENT renders kiss-tight blocks with crisp sunlit chamfers and zero
- * thick black borders. Packed into Vector4: (bevelW, gapW, cornerR, slopeGain).
+ * Precomputes per-axis grid- and material-dependent tight-seam micro-bevel constants on the CPU
+ * once per state update so SLAB_TOP_FRAGMENT renders kiss-tight blocks with crisp sunlit chamfers,
+ * consistent horizontal seams across asymmetric cuts (e.g. 64x64 -> 128x64), and zero thick black
+ * borders. Packed into Vector4: (bevelX, bevelY, gapX, gapY).
  */
 export function fillBevelParams(
   target: THREE.Vector4,
@@ -214,7 +215,6 @@ export function fillBevelParams(
 ): THREE.Vector4 {
   const cellX = 1 / Math.max(1, cols);
   const cellY = 1 / Math.max(1, rows);
-  const minDim = Math.min(cellX, cellY);
 
   const bevelScale =
     materialIndex === 1
@@ -235,30 +235,13 @@ export function fillBevelParams(
 
   const gapMul =
     materialIndex === 5 ? 0.70 : materialIndex === 1 ? 0.82 : materialIndex === 7 ? 0.85 : 1.0;
-  const pow034 = Math.pow(minDim, 0.34);
-  const bevelW = Math.min(minDim * 0.11, 0.0078 * pow034) * bevelScale;
-  const gapW = Math.min(minDim * 0.012, 0.00095 * Math.pow(minDim, 0.25)) * gapMul;
 
-  const halfX = Math.max(cellX * 0.5 - gapW * 0.5, 1e-5);
-  const halfY = Math.max(cellY * 0.5 - gapW * 0.5, 1e-5);
-  const cornerMul =
-    materialIndex === 1
-      ? 0.92
-      : materialIndex === 5
-        ? 0.28
-        : materialIndex === 6
-          ? 0.36
-          : materialIndex === 2
-            ? 0.42
-            : materialIndex === 7
-              ? 0.72
-              : 0.76;
-  const cornerR = Math.min(bevelW * cornerMul, Math.min(halfX, halfY) * 0.32);
+  const bevelX = Math.min(cellX * 0.11, 0.0078 * Math.pow(cellX, 0.34)) * bevelScale;
+  const bevelY = Math.min(cellY * 0.11, 0.0078 * Math.pow(cellY, 0.34)) * bevelScale;
+  const gapX = Math.min(cellX * 0.012, 0.00095 * Math.pow(cellX, 0.25)) * gapMul;
+  const gapY = Math.min(cellY * 0.012, 0.00095 * Math.pow(cellY, 0.25)) * gapMul;
 
-  const matSlopeMul = materialIndex === 5 ? 1.14 : materialIndex === 1 ? 1.08 : materialIndex === 7 ? 0.95 : 1.0;
-  const slopeGain = bevelW * 0.78 * matSlopeMul;
-
-  return target.set(bevelW, gapW, cornerR, slopeGain);
+  return target.set(bevelX, bevelY, gapX, gapY);
 }
 
 const SLAB_TOP_VERTEX = /* glsl */ `
@@ -316,12 +299,32 @@ precision highp float;
   #define TILE_TILT_AMP 0.042
 #endif
 
+#if MATERIAL_STYLE == 1
+  #define CORNER_MUL 0.92
+  #define MAT_SLOPE_MUL 1.08
+#elif MATERIAL_STYLE == 2
+  #define CORNER_MUL 0.42
+  #define MAT_SLOPE_MUL 1.00
+#elif MATERIAL_STYLE == 5
+  #define CORNER_MUL 0.28
+  #define MAT_SLOPE_MUL 1.14
+#elif MATERIAL_STYLE == 6
+  #define CORNER_MUL 0.36
+  #define MAT_SLOPE_MUL 1.00
+#elif MATERIAL_STYLE == 7
+  #define CORNER_MUL 0.72
+  #define MAT_SLOPE_MUL 0.95
+#else
+  #define CORNER_MUL 0.76
+  #define MAT_SLOPE_MUL 1.00
+#endif
+
 uniform sampler2D uTexBefore;
 uniform sampler2D uTexAfter;
 uniform vec2 uGridBefore;
 uniform vec2 uGridAfter;
-uniform vec4 uBevelBefore; // (bevelW, gapW, cornerR, slopeGain)
-uniform vec4 uBevelAfter;  // (bevelW, gapW, cornerR, slopeGain)
+uniform vec4 uBevelBefore; // (bevelX, bevelY, gapX, gapY)
+uniform vec4 uBevelAfter;  // (bevelX, bevelY, gapX, gapY)
 uniform float uAxis; // 0 = vertical (cols split), 1 = horizontal (rows split)
 uniform float uSweepDir; // +1 = low->high coord, -1 = high->low coord
 uniform float uZipDir; // +1 = 0->1 along cut, -1 = 1->0 along cut
@@ -382,13 +385,123 @@ float sampleMacroDetail(vec2 mUv) {
   return texture2D(uMatDetailMap, mUv).r - 0.5;
 }
 
+// Exact analytical pixel-art box-filtered UV for LinearFilter pyramid textures:
+// 100% razor-sharp inside each tile, exact area-weighted anti-aliasing across tile boundaries!
+vec2 pixelArtBoxUv(vec2 uv, vec2 grid, vec2 pxUv) {
+  vec2 texel = uv * grid;
+  vec2 fwTex = max(pxUv * grid, vec2(1e-4));
+  vec2 nearestEdge = floor(texel + 0.5);
+  vec2 aaFrac = clamp((texel - nearestEdge) / fwTex + 0.5, 0.0, 1.0) - 0.5;
+  return clamp((nearestEdge + aaFrac) / grid, vec2(0.0), vec2(1.0));
+}
+
+// Second antiderivative of 1-periodic pulse S(t) = 1 on [0, w) mod 1, 0 on [w, 1) mod 1.
+// Caller reduces x into [0, 1) so |n| <= 2 -> full float32 precision at any grid density.
+float periodicPulseInt2(float x, float w) {
+  float n = floor(x);
+  float r = x - n;
+  float m = min(r, w);
+  return 0.5 * w * n * (n + 1.0 - w) + n * w * r + 0.5 * m * m + w * max(r - w, 0.0);
+}
+
+// Second antiderivative of a single non-periodic pulse S0(t) = 1 on [0, w), 0 elsewhere.
+float singlePulseInt2(float x, float w) {
+  float m = clamp(x, 0.0, w);
+  return 0.5 * m * m + w * max(x - w, 0.0);
+}
+
+// Exact analytical Tent filter (radius p = pxGrid, support 2p, exact partition of unity, sinc^2 rolloff)
+// of a 1-periodic pulse of width w centered at integers.
+float tentPeriodicPulse(float uGrid, float w, float p) {
+  float ww = clamp(w, 0.0, 0.999);
+  float x0 = fract(uGrid + 0.5 * ww);
+  float invP2 = 1.0 / max(p * p, 1e-8);
+  return clamp(
+    (periodicPulseInt2(x0 + p, ww) - 2.0 * periodicPulseInt2(x0, ww) + periodicPulseInt2(x0 - p, ww)) * invP2,
+    0.0,
+    1.0
+  );
+}
+
+float tentSinglePulse(float u, float w, float p) {
+  float ww = clamp(w, 0.0, 0.999);
+  float x = u + 0.5 * ww;
+  float invP2 = 1.0 / max(p * p, 1e-8);
+  return clamp(
+    (singlePulseInt2(x + p, ww) - 2.0 * singlePulseInt2(x, ww) + singlePulseInt2(x - p, ww)) * invP2,
+    0.0,
+    1.0
+  );
+}
+
+// Analytical Tent-filtered coverage of INTERIOR cut seams at uGrid = 1 .. count - 1
+// (outer slab borders 0 and count are analytically subtracted so zero dark perimeter forms!).
+float tentInteriorSeam1D(float uGrid, float count, float wGrid, float pxGrid) {
+  if (count < 1.5) return 0.0;
+  float cov = tentPeriodicPulse(uGrid, wGrid, pxGrid);
+  float margin = pxGrid + 0.5 * wGrid;
+  if (uGrid < margin) {
+    cov -= tentSinglePulse(uGrid, wGrid, pxGrid);
+  }
+  if (uGrid > count - margin) {
+    cov -= tentSinglePulse(uGrid - count, wGrid, pxGrid);
+  }
+  return clamp(cov, 0.0, 1.0);
+}
+
+// Analytical Tent-filtered bevel slope (already scaled by slopeGainAxis) along 1 grid axis:
+// integrates opposing rising (+1/ramp) & falling (-1/ramp) micro-chamfers over the pixel footprint
+// so sub-pixel bevel dipoles cancel smoothly without moire while outer slab rims stay sunlit.
+float tentBevelSlope1D(float uGrid, float count, float bevelUv, float gapUv, float pxGrid) {
+  float rampG = max(bevelUv * 0.48 * count, 1e-4);
+  float offset = 0.5 * gapUv * count + 0.5 * rampG;
+  float margin = pxGrid + offset + 0.5 * rampG;
+
+  float posCov = tentPeriodicPulse(uGrid - offset, rampG, pxGrid);
+  float negCov = tentPeriodicPulse(uGrid + offset, rampG, pxGrid);
+
+  if (uGrid < margin) {
+    // Remove ghost falling bevel from nonexistent tile -1 outside the left/top slab perimeter
+    negCov -= tentSinglePulse(uGrid + offset, rampG, pxGrid);
+    // Keep outer perimeter bevel gentler (matches 0.62 outer bevel factor in 2D SDF)
+    float outerRising = tentSinglePulse(uGrid - offset, rampG, pxGrid);
+    posCov -= outerRising * 0.35;
+  }
+  if (uGrid > count - margin) {
+    // Remove ghost rising bevel from nonexistent tile +count outside the right/bottom perimeter
+    posCov -= tentSinglePulse(uGrid - count - offset, rampG, pxGrid);
+    float outerFalling = tentSinglePulse(uGrid - count + offset, rampG, pxGrid);
+    negCov -= outerFalling * 0.35;
+  }
+
+  // (posCov - negCov) / rampUv * (bevelUv * 0.78 * MAT_SLOPE_MUL) = (posCov - negCov) * (0.78/0.48) * MAT_SLOPE_MUL
+  return (posCov - negCov) * (1.625 * MAT_SLOPE_MUL);
+}
+
+// Toksvig-style energy-conserving Phong lobe broadening on sub-pixel dense grids
+float aaSpec(float ndh, float baseExp, float specRough) {
+  float minExp = min(baseExp, 28.0);
+  float effExp = mix(baseExp, minExp, specRough * 0.88);
+  float normGain = (effExp + 2.0) / (baseExp + 2.0);
+  return pow(ndh, effExp) * mix(1.0, sqrt(normGain), specRough);
+}
+
+struct GridSurface {
+  float hBase;
+  vec2 gradH; // already scaled by slopeGain + per-axis Nyquist damping
+  float seamCov;
+  float aoCov;
+  float specMask;
+  float specRough;
+  float isOuterBorder;
+};
+
 // Compute exact tight-seam bevel height, analytic UV gradient, and outer-perimeter flag:
-// vec4(h, dHdx, dHdy, isOuterBorder). Outer slab edges get ZERO gap inset so no black border forms!
+// vec4(h, dHdx, dHdy, isOuterBorder). Used at coarse/medium grids (1x1..32x32) for sculpted corners.
 vec4 gridBevelHeightAndGrad(vec2 uv, vec2 grid, vec4 bParams, float pxSize, float macroH) {
   vec2 cell = 1.0 / grid;
-  float bevelW = bParams.x;
-  float gapW = bParams.y;
-  float cornerR = bParams.z;
+  float bevelW = min(bParams.x, bParams.y);
+  float gapW = min(bParams.z, bParams.w);
 
   vec2 uvGrid = uv * grid;
   vec2 cellIdx = floor(uvGrid);
@@ -415,6 +528,7 @@ vec4 gridBevelHeightAndGrad(vec2 uv, vec2 grid, vec4 bParams, float pxSize, floa
   vec2 boxCenter = (boxMin + boxMax) * 0.5;
   vec2 halfSize = max((boxMax - boxMin) * 0.5, vec2(1e-5));
   vec2 localUv = cellPos - boxCenter;
+  float cornerR = min(bevelW * CORNER_MUL, min(halfSize.x, halfSize.y) * 0.32);
 
   // Distinguish outer slab perimeter (adjacent to tabletop air) vs interior tile-to-tile cut seams
   float dOuter = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
@@ -489,6 +603,109 @@ vec4 gridBevelHeightAndGrad(vec2 uv, vec2 grid, vec4 bParams, float pxSize, floa
   return vec4(h, gradH, isOuterBorder);
 }
 
+// Unified multi-scale tile surface evaluator:
+// - Coarse/medium grids (cellPx >= 18): 100% sculpted 2D rounded-corner SDF (zero overhead)
+// - Dense grids (cellPx < 18, e.g. 64/128/256): exact analytical per-axis Tent-filtered seam, AO,
+//   and bevel slope with zero phase-beating moire across both preview and 720p/1080p MP4 export!
+GridSurface evalGridSurface(vec2 uv, vec2 grid, vec4 bParams, vec2 pxUv, float macroH) {
+  float pxSize = max(pxUv.x, pxUv.y);
+  vec2 cellPx = 1.0 / max(grid * pxUv, vec2(1e-5));
+  // Engage per-axis analytical Tent filtering cleanly before 64x64 at all display/export resolutions
+  // (including 1440p Retina where 64x64 is ~17.2px/cell) so uncut rows stay 100% identical across cuts!
+  vec2 denseAxis = smoothstep(vec2(28.0), vec2(18.0), cellPx);
+  float denseMax = max(denseAxis.x, denseAxis.y);
+  float denseMin = min(denseAxis.x, denseAxis.y);
+
+  // Per-axis specular roughness broadening (Toksvig-style) on dense sub-pixel grids
+  float specRough = clamp(max(smoothstep(11.0, 3.2, cellPx.x), smoothstep(11.0, 3.2, cellPx.y)), 0.0, 1.0);
+
+  // Coarse/medium 2D SDF path (skipped completely when both axes are 100% dense!)
+  float hSdf = 1.0;
+  vec2 gradSdfScaled = vec2(0.0);
+  float seamSdf = 0.0;
+  float aoSdf = 0.0;
+  float specMaskSdf = 1.0;
+  float outerSdf = 0.0;
+
+  if (denseMin < 0.999) {
+    vec4 hg = gridBevelHeightAndGrad(uv, grid, bParams, pxSize, macroH);
+    hSdf = hg.x;
+    outerSdf = hg.w;
+    float bevelMin = min(bParams.x, bParams.y);
+    float slopeGainMin = bevelMin * 0.78 * MAT_SLOPE_MUL;
+    float minDim = 1.0 / max(grid.x, grid.y);
+    float nyFade = 1.0 / (1.0 + (pxSize / max(minDim * 0.28, 1e-5)) * 1.15);
+    gradSdfScaled = hg.yz * (slopeGainMin * nyFade);
+    seamSdf = (1.0 - smoothstep(0.0, 0.46, hSdf)) * (1.0 - outerSdf * 0.86);
+    aoSdf = (1.0 - smoothstep(0.0, 0.56, hSdf)) * (1.0 - outerSdf * 0.78);
+    specMaskSdf = smoothstep(0.03, 0.22, hSdf);
+  }
+
+  if (denseMax <= 0.001) {
+    return GridSurface(hSdf, gradSdfScaled, seamSdf, aoSdf, specMaskSdf, specRough, outerSdf);
+  }
+
+  // Exact analytical per-axis Tent-filtered path (sinc^2 rolloff -> >1,000x moire harmonic suppression)
+  vec2 uvGrid = uv * grid;
+  vec2 pxGrid = pxUv * grid;
+
+  float wSeamX = (bParams.z + 0.72 * bParams.x) * grid.x;
+  float wSeamY = (bParams.w + 0.72 * bParams.y) * grid.y;
+  float seamX = tentInteriorSeam1D(uvGrid.x, grid.x, wSeamX, pxGrid.x);
+  float seamY = tentInteriorSeam1D(uvGrid.y, grid.y, wSeamY, pxGrid.y);
+  float seamTent = 1.0 - (1.0 - seamX) * (1.0 - seamY);
+
+  float wAoX = (bParams.z + 1.05 * bParams.x) * grid.x;
+  float wAoY = (bParams.w + 1.05 * bParams.y) * grid.y;
+  float aoX = tentInteriorSeam1D(uvGrid.x, grid.x, wAoX, pxGrid.x);
+  float aoY = tentInteriorSeam1D(uvGrid.y, grid.y, wAoY, pxGrid.y);
+  float aoTent = 1.0 - (1.0 - aoX) * (1.0 - aoY);
+
+  // Per-axis Nyquist-damped analytical Tent bevel slope (opposing sub-pixel facets cancel cleanly)
+  vec2 axisNy = smoothstep(vec2(2.0), vec2(8.5), cellPx);
+  float dHxTent = tentBevelSlope1D(uvGrid.x, grid.x, bParams.x, bParams.z, pxGrid.x) * (0.92 * axisNy.x);
+  float dHyTent = tentBevelSlope1D(uvGrid.y, grid.y, bParams.y, bParams.w, pxGrid.y) * (0.92 * axisNy.y);
+
+  // Softly fade dome gradient & height modulation per axis so periodic sawtooth never aliases
+  vec2 centered = (fract(uvGrid) - 0.5) * 2.0;
+  vec2 domeAxisFade = smoothstep(vec2(5.0), vec2(14.0), cellPx);
+  float domeTent = 1.0 - DOME_AMT * dot(centered * centered, domeAxisFade);
+  vec2 gradDomeTent = (-4.0 * DOME_AMT) * centered * grid * vec2(bParams.x, bParams.y) * (0.78 * MAT_SLOPE_MUL) * domeAxisFade * axisNy;
+
+  vec2 gradTent = vec2(dHxTent, dHyTent) + gradDomeTent;
+  float hTent = clamp((1.0 - 0.68 * aoTent) * domeTent, 0.0, 1.0);
+  float specMaskTent = clamp(1.0 - seamTent * 0.85, 0.0, 1.0);
+
+  // Outer slab rim flag (subtle edge softening along outer perimeter without dark frame)
+  float dOuter = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  float outerTent = 1.0 - smoothstep(0.0, pxSize * 1.4, dOuter);
+
+  return GridSurface(
+    mix(hSdf, hTent, denseMax),
+    vec2(
+      mix(gradSdfScaled.x, gradTent.x, denseAxis.x),
+      mix(gradSdfScaled.y, gradTent.y, denseAxis.y)
+    ),
+    mix(seamSdf, seamTent, denseMax),
+    mix(aoSdf, aoTent, denseMax),
+    mix(specMaskSdf, specMaskTent, denseMax),
+    specRough,
+    mix(outerSdf, outerTent, denseMax)
+  );
+}
+
+GridSurface mixGridSurface(GridSurface a, GridSurface b, float t) {
+  return GridSurface(
+    mix(a.hBase, b.hBase, t),
+    mix(a.gradH, b.gradH, t),
+    mix(a.seamCov, b.seamCov, t),
+    mix(a.aoCov, b.aoCov, t),
+    mix(a.specMask, b.specMask, t),
+    mix(a.specRough, b.specRough, t),
+    mix(a.isOuterBorder, b.isOuterBorder, t)
+  );
+}
+
 float computeSplitT(vec2 uv) {
   if (uPassActive < 0.5) return 1.0;
   float axisCoord = uAxis < 0.5 ? uv.x : uv.y;
@@ -506,16 +723,19 @@ float computeSplitT(vec2 uv) {
 void main() {
   vec2 uv = clamp(vImgUv, 0.0001, 0.9999);
 
-  vec2 fw = fwidth(vImgUv);
-  float pxSize = max(max(fw.x, fw.y), 1e-5);
+  // Rotation-invariant per-axis L2 screen pixel footprint in UV space (uniform control flow)
+  vec2 dU = vec2(dFdx(vImgUv.x), dFdy(vImgUv.x));
+  vec2 dV = vec2(dFdx(vImgUv.y), dFdy(vImgUv.y));
+  vec2 pxUv = max(vec2(length(dU), length(dV)), vec2(1e-5));
+  float pxSize = max(pxUv.x, pxUv.y);
 
   float splitT = computeSplitT(uv);
   bool isBefore = splitT <= 0.0001;
   bool isAfter = splitT >= 0.9999;
 
   vec2 activeGrid = splitT < 0.5 ? uGridBefore : uGridAfter;
-  float slopeGain = splitT < 0.5 ? uBevelBefore.w : uBevelAfter.w;
   float minDim = 1.0 / max(activeGrid.x, activeGrid.y);
+  float minCellPx = min(1.0 / max(activeGrid.x * pxUv.x, 1e-5), 1.0 / max(activeGrid.y * pxUv.y, 1e-5));
 
   // Fade surface micro-relief cleanly at extreme grid densities (64x64+) to preserve crisp pixel art
   float densityFactor = smoothstep(0.06, 0.006, minDim);
@@ -578,20 +798,24 @@ void main() {
     #endif
   }
 
-  vec4 hg;
+  GridSurface surf;
   if (isBefore) {
-    hg = gridBevelHeightAndGrad(uv, uGridBefore, uBevelBefore, pxSize, macroH);
+    surf = evalGridSurface(uv, uGridBefore, uBevelBefore, pxUv, macroH);
   } else if (isAfter) {
-    hg = gridBevelHeightAndGrad(uv, uGridAfter, uBevelAfter, pxSize, macroH);
+    surf = evalGridSurface(uv, uGridAfter, uBevelAfter, pxUv, macroH);
   } else {
-    vec4 hg0 = gridBevelHeightAndGrad(uv, uGridBefore, uBevelBefore, pxSize, macroH);
-    vec4 hg1 = gridBevelHeightAndGrad(uv, uGridAfter, uBevelAfter, pxSize, macroH);
-    hg = mix(hg0, hg1, splitT);
+    GridSurface s0 = evalGridSurface(uv, uGridBefore, uBevelBefore, pxUv, macroH);
+    GridSurface s1 = evalGridSurface(uv, uGridAfter, uBevelAfter, pxUv, macroH);
+    surf = mixGridSurface(s0, s1, splitT);
   }
 
-  float hBase = hg.x;
-  vec2 gradH = hg.yz;
-  float isOuterBorder = hg.w;
+  float hBase = surf.hBase;
+  vec2 dH = surf.gradH;
+  float seamCov = surf.seamCov;
+  float aoCov = surf.aoCov;
+  float bevelSpecMask = surf.specMask;
+  float specRough = surf.specRough;
+  float isOuterBorder = surf.isOuterBorder;
 
   #if MATERIAL_STYLE == 2 || MATERIAL_STYLE == 4 || MATERIAL_STYLE == 5 || MATERIAL_STYLE == 6
     if (uHasMatDetailMap < 0.5 && reliefFade > 0.001) {
@@ -601,18 +825,19 @@ void main() {
         float r0 = fallbackMicroRelief(uv, reliefFade);
         float rR = fallbackMicroRelief(uv + vec2(eps, 0.0), reliefFade);
         float rD = fallbackMicroRelief(uv + vec2(0.0, eps), reliefFade);
-        gradH += vec2(rR - r0, rD - r0) * (fbMask / eps);
+        vec4 activeBevel = splitT < 0.5 ? uBevelBefore : uBevelAfter;
+        float fbSlope = min(activeBevel.x, activeBevel.y) * 0.78 * MAT_SLOPE_MUL;
+        float fbNy = 1.0 / (1.0 + (pxSize / max(minDim * 0.28, 1e-5)) * 1.15);
+        dH += vec2(rR - r0, rD - r0) * (fbMask * fbSlope * fbNy / eps);
       }
     }
   #endif
 
-  float nyFade = 1.0 / (1.0 + (pxSize / max(minDim * 0.28, 1e-5)) * 1.15);
-  float gradScale = slopeGain * nyFade;
-  float dHx = gradH.x * gradScale;
-  float dHz = gradH.y * gradScale;
+  float dHx = dH.x;
+  float dHz = dH.y;
 
-  // Subtle physical handmade micro-tilt per mosaic block (stronger on artisanal ceramic/clay/chocolate)
-  vec2 tileTilt = vec2(h1 - 0.5, h2 - 0.5) * TILE_TILT_AMP * mix(1.0, 0.35, densityFactor);
+  // Subtle physical handmade micro-tilt per mosaic block (smoothly damped at 256x256 micro-cells)
+  vec2 tileTilt = vec2(h1 - 0.5, h2 - 0.5) * TILE_TILT_AMP * mix(1.0, 0.35, densityFactor) * smoothstep(2.2, 6.0, minCellPx);
 
   float topMask = smoothstep(0.08, 0.56, hBase);
   vec3 nLocal = normalize(vec3(
@@ -627,15 +852,15 @@ void main() {
     -nLocal.x * sb + nLocal.z * cb
   ));
 
-  // Crisp linear-light cell color morph before -> after cut (skip unused texture fetch for >95% pixels)
+  // Crisp analytic box-filtered cell color morph before -> after cut (100% sharp inside tiles, anti-aliased borders!)
   vec3 baseColor;
   if (isBefore) {
-    baseColor = srgbToLinear(texture2D(uTexBefore, uv).rgb);
+    baseColor = srgbToLinear(texture2D(uTexBefore, pixelArtBoxUv(uv, uGridBefore, pxUv)).rgb);
   } else if (isAfter) {
-    baseColor = srgbToLinear(texture2D(uTexAfter, uv).rgb);
+    baseColor = srgbToLinear(texture2D(uTexAfter, pixelArtBoxUv(uv, uGridAfter, pxUv)).rgb);
   } else {
-    vec3 colBefore = srgbToLinear(texture2D(uTexBefore, uv).rgb);
-    vec3 colAfter = srgbToLinear(texture2D(uTexAfter, uv).rgb);
+    vec3 colBefore = srgbToLinear(texture2D(uTexBefore, pixelArtBoxUv(uv, uGridBefore, pxUv)).rgb);
+    vec3 colAfter = srgbToLinear(texture2D(uTexAfter, pixelArtBoxUv(uv, uGridAfter, pxUv)).rgb);
     baseColor = mix(colBefore, colAfter, smoothstep(0.0, 1.0, splitT));
   }
 
@@ -646,22 +871,20 @@ void main() {
   float omNV = 1.0 - NdotV;
   float fresnel = omNV * omNV * omNV;
 
-  // Dual overhead studio softbox reflections (compiled only where used)
+  // Dual overhead studio softbox reflections with Toksvig density broadening (zero high-density glint moire!)
   #if MATERIAL_STYLE == 0 || MATERIAL_STYLE == 1 || MATERIAL_STYLE == 3 || MATERIAL_STYLE == 6 || MATERIAL_STYLE == 7
     vec3 R = reflect(-V, N);
-    float softboxA = smoothstep(0.64, 0.90, dot(R, normalize(vec3(-0.42, 0.85, -0.32))));
-    float softboxB = smoothstep(0.76, 0.96, dot(R, normalize(vec3(0.46, 0.82, 0.28)))) * 0.42;
+    float sbWiden = specRough * 0.14;
+    float softboxA = smoothstep(0.64 - sbWiden, 0.90 + sbWiden, dot(R, normalize(vec3(-0.42, 0.85, -0.32))));
+    float softboxB = smoothstep(0.76 - sbWiden, 0.96 + sbWiden, dot(R, normalize(vec3(0.46, 0.82, 0.28)))) * 0.42;
   #endif
 
   float studioGrad = 1.06 - 0.10 * ((uv.x + uv.y) * 0.5);
   float knifeShadow = computeKnifeShadow(vWorldPos);
-  float cutFlash = sin(clamp(splitT, 0.0, 1.0) * 3.14159) * (1.0 - smoothstep(0.08, 0.58, hBase)) * uPassActive;
+  float cutFlash = sin(clamp(splitT, 0.0, 1.0) * 3.14159) * clamp(aoCov * 1.15, 0.0, 1.0) * uPassActive;
   float albedoGain = uMatDetailParams.z * reliefFade;
 
-  // Keep sunlit micro-chamfer catchlights alive along tight seams (never matte dead-gray frames!)
-  float bevelSpecMask = smoothstep(0.03, 0.22, hBase);
-  // Self-tinted inter-reflection seam shading replaces pitch-black gaps; outer perimeter stays clean!
-  float seamBand = (1.0 - smoothstep(0.0, 0.46, hBase)) * (1.0 - isOuterBorder * 0.86);
+  // Self-tinted inter-reflection seam shading driven by exact analytical pre-filtered seamCov
   float outerSoftEdge = (1.0 - smoothstep(0.0, 0.34, hBase)) * isOuterBorder * 0.08;
   vec3 seamSelfBounce = mix(
     vec3(0.56),
@@ -669,8 +892,7 @@ void main() {
     0.76
   );
   float seamDepthGain = mix(0.74, 0.34, densityFactor);
-  vec3 seamVis = mix(vec3(1.0), seamSelfBounce, seamBand * seamDepthGain) * (1.0 - outerSoftEdge);
-  float outerAoRelax = 1.0 - isOuterBorder * 0.78;
+  vec3 seamVis = mix(vec3(1.0), seamSelfBounce, seamCov * seamDepthGain) * (1.0 - outerSoftEdge);
 
   vec3 finalLinear;
 
@@ -679,10 +901,10 @@ void main() {
     vec3 chocBase = baseColor * (1.0 + clamp(macroH * albedoGain * 2.2, -0.10, 0.10));
     float roughMod = clamp(macroH * 4.5, -0.45, 0.45) * reliefFade;
     float wrapDiff = clamp((dot(N, L) + 0.24) / 1.24, 0.0, 1.0);
-    float ao = mix(1.0 - mix(0.28, 0.14, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.58, hBase));
-    float spec = pow(NdotH, 52.0 + roughMod * 22.0) * (0.40 + roughMod * 0.18) + pow(NdotH, 11.0) * 0.10;
+    float ao = 1.0 - mix(0.28, 0.14, densityFactor) * aoCov;
+    float spec = aaSpec(NdotH, 52.0 + roughMod * 22.0, specRough) * (0.40 + roughMod * 0.18) + pow(NdotH, 11.0) * 0.10;
     float envSheen = (softboxA * 0.22 + softboxB * 0.15) * (0.35 + 0.65 * fresnel);
-    float cutDust = (1.0 - smoothstep(0.06, 0.36, hBase)) * smoothstep(0.02, 0.14, hBase) * 0.10 * reliefFade * (1.0 - isOuterBorder);
+    float cutDust = seamCov * (1.0 - seamCov) * 0.36 * reliefFade;
     vec3 ambient = chocBase * vec3(0.38, 0.36, 0.34) * ao;
     vec3 direct = chocBase * vec3(0.95, 0.93, 0.90) * (0.28 + 0.78 * wrapDiff) * ao;
     vec3 specular = vec3(1.0, 0.96, 0.90) * (spec + envSheen) * bevelSpecMask;
@@ -695,9 +917,9 @@ void main() {
     float thicknessDepth = mix(1.12, 0.84, smoothstep(0.12, 0.82, hBase));
     juicy *= thicknessDepth * (1.0 + clamp(macroH * albedoGain * 1.2, -0.05, 0.05));
     juicy += mix(juicy * 0.45, vec3(1.0, 0.99, 0.97), 0.75) * parallaxBubble * 0.48 * topMask;
-    float ao = mix(1.0 - mix(0.18, 0.10, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.50, hBase));
-    float sss = (pow(omNV, 1.8) * 0.48 + smoothstep(0.14, 0.86, 1.0 - hBase) * 0.32) * (0.55 + 0.45 * NdotL);
-    float wetSpec = pow(NdotH, 240.0) * 1.25 + pow(NdotH, 34.0) * 0.18;
+    float ao = 1.0 - mix(0.18, 0.10, densityFactor) * aoCov;
+    float sss = (pow(omNV, 1.8) * 0.48 + aoCov * 0.32) * (0.55 + 0.45 * NdotL);
+    float wetSpec = aaSpec(NdotH, 240.0, specRough) * 1.25 + aaSpec(NdotH, 34.0, specRough) * 0.18;
     float boxRefl = (softboxA * 0.46 + softboxB * 0.30) * (0.35 + 0.65 * fresnel);
     vec3 ambient = juicy * vec3(0.40, 0.38, 0.37) * ao + juicy * vec3(1.22, 1.08, 0.96) * sss * 0.72;
     vec3 direct = juicy * (0.24 + 0.76 * NdotL) * ao + juicy * sss * 0.42;
@@ -705,8 +927,8 @@ void main() {
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 2
     // 2. Frosted Sugar Crystal (AI sugar crystal facets + diamond view-dependent glints + frosty rim)
-    float ao = mix(1.0 - mix(0.22, 0.12, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.56, hBase));
-    float frostAmt = (0.14 + 0.24 * fresnel + 0.14 * (1.0 - smoothstep(0.24, 0.84, hBase))) * mix(1.0, 0.45, densityFactor);
+    float ao = 1.0 - mix(0.22, 0.12, densityFactor) * aoCov;
+    float frostAmt = (0.14 + 0.24 * fresnel + 0.14 * aoCov) * mix(1.0, 0.45, densityFactor);
     vec3 frostCol = mix(baseColor, vec3(0.96, 0.97, 0.99), frostAmt) * (1.0 + clamp(macroH * albedoGain * 2.4, -0.12, 0.14));
     float wrapDiff = clamp((dot(N, L) + 0.34) / 1.34, 0.0, 1.0);
     float crystalPeak = smoothstep(0.05, 0.16, macroH) * pow(NdotH, 16.0) * 1.85 * bevelSpecMask * reliefFade;
@@ -717,22 +939,22 @@ void main() {
     float sparkle = (spVal * spVal * spVal) * smoothstep(0.64, 0.98, rnd) * bevelSpecMask * reliefFade;
     vec3 ambient = frostCol * 0.42 * ao;
     vec3 direct = frostCol * (0.28 + 0.72 * wrapDiff) * ao;
-    vec3 specular = vec3(1.0, 0.99, 0.97) * (pow(NdotH, 36.0) * 0.20 * NdotL + sparkle * 1.35 + crystalPeak);
+    vec3 specular = vec3(1.0, 0.99, 0.97) * (aaSpec(NdotH, 36.0, specRough) * 0.20 * NdotL + sparkle * 1.35 + crystalPeak);
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 3
     // 3. Glazed Ceramic Tile (AI kiln ice-crackle crazing + dual-lobe clearcoat studio softbox reflection)
-    float ao = mix(1.0 - mix(0.26, 0.14, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.54, hBase));
+    float ao = 1.0 - mix(0.26, 0.14, densityFactor) * aoCov;
     float crackDark = clamp(-macroH * 1.65, 0.0, 0.24) * reliefFade;
     vec3 cerCol = baseColor * (1.0 - crackDark + clamp(macroH * albedoGain, -0.05, 0.06));
     float ccMask = clamp(1.0 - crackDark * 2.2, 0.25, 1.0);
-    float clearcoat = (pow(NdotH, 195.0) * 0.95 + (softboxA * 0.52 + softboxB * 0.44) * (0.28 + 0.72 * fresnel)) * ccMask;
+    float clearcoat = (aaSpec(NdotH, 195.0, specRough) * 0.95 + (softboxA * 0.52 + softboxB * 0.44) * (0.28 + 0.72 * fresnel)) * ccMask;
     vec3 ambient = cerCol * 0.34 * ao;
     vec3 direct = cerCol * (0.26 + 0.82 * NdotL) * ao;
     vec3 specular = vec3(1.0, 0.98, 0.95) * clearcoat * bevelSpecMask;
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 4
     // 4. Velvet Matte Clay (AI mineral pores + organic handmade bevel + zero plastic glare)
-    float ao = mix(1.0 - mix(0.24, 0.13, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.62, hBase));
+    float ao = 1.0 - mix(0.24, 0.13, densityFactor) * aoCov;
     float wrapDiff = clamp((dot(N, L) + 0.45) / 1.45, 0.0, 1.0);
     float velvet = pow(omNV, 2.2) * 0.16;
     float softSpec = pow(NdotH, 12.0) * 0.08 * NdotL;
@@ -743,7 +965,7 @@ void main() {
     finalLinear = (ambient + (direct + sheen) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 5
     // 5. Kinetic Sand (AI compacted silica granules + sharp 45-deg cut + subtle quartz sparkles)
-    float ao = mix(1.0 - mix(0.25, 0.13, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.48, hBase));
+    float ao = 1.0 - mix(0.25, 0.13, densityFactor) * aoCov;
     vec3 sandCol = uHasMatDetailMap > 0.5
       ? baseColor * (1.0 + clamp(macroH * albedoGain * 2.4, -0.16, 0.16))
       : baseColor * (1.0 + (hash21(floor(uv * 320.0)) - 0.5) * 0.26 * reliefFade);
@@ -756,12 +978,12 @@ void main() {
     finalLinear = (ambient + (direct + specular) * knifeShadow) * studioGrad;
   #elif MATERIAL_STYLE == 6
     // 6. Anodized Candy Metal (AI CNC horizontal hairline streaks + colored F0 specular + chamfer glint)
-    float ao = mix(1.0 - mix(0.26, 0.14, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.54, hBase));
+    float ao = 1.0 - mix(0.26, 0.14, densityFactor) * aoCov;
     float brushMod = clamp(macroH * albedoGain * 2.6, -0.15, 0.16);
     vec3 F0 = mix(vec3(0.18), pow(max(baseColor, vec3(0.001)), vec3(0.76)) * 1.24, 0.88) * (1.0 + brushMod);
-    float envStrip = smoothstep(0.45, 0.88, dot(R, normalize(vec3(-0.45, 0.80, -0.38))));
+    float envStrip = smoothstep(0.45 - sbWiden, 0.88 + sbWiden, dot(R, normalize(vec3(-0.45, 0.80, -0.38))));
     float envFill = 0.28 + 0.42 * max(R.y, 0.0) + softboxB * 0.38;
-    vec3 metalSpec = F0 * (pow(NdotH, 84.0) * 1.32 + pow(NdotH, 16.0) * 0.40 + (envStrip * 0.84 + envFill) * (0.45 + 0.55 * fresnel));
+    vec3 metalSpec = F0 * (aaSpec(NdotH, 84.0, specRough) * 1.32 + pow(NdotH, 16.0) * 0.40 + (envStrip * 0.84 + envFill) * (0.45 + 0.55 * fresnel));
     vec3 ambient = baseColor * 0.26 * ao;
     vec3 direct = baseColor * 0.22 * (0.3 + 0.7 * NdotL) * ao;
     finalLinear = (ambient + (direct + metalSpec * bevelSpecMask) * knifeShadow) * studioGrad;
@@ -772,9 +994,9 @@ void main() {
     vec3 jadeBase = baseColor * (1.0 + clamp(macroH * albedoGain * 1.7, -0.09, 0.10) + deepCloud * 0.42);
     jadeBase = mix(jadeBase, mix(jadeBase, vec3(0.96, 0.99, 0.97), 0.52), veinHighlight * 0.36);
     float wrapDiff = clamp((dot(N, L) + 0.36) / 1.36, 0.0, 1.0);
-    float ao = mix(1.0 - mix(0.20, 0.11, densityFactor) * outerAoRelax, 1.0, smoothstep(0.0, 0.54, hBase));
-    float sssJade = (pow(omNV, 2.0) * 0.32 + (1.0 - smoothstep(0.15, 0.88, hBase)) * 0.22) * (0.55 + 0.45 * wrapDiff);
-    float waxySpec = pow(NdotH, 112.0) * 0.62 + pow(NdotH, 22.0) * 0.15;
+    float ao = 1.0 - mix(0.20, 0.11, densityFactor) * aoCov;
+    float sssJade = (pow(omNV, 2.0) * 0.32 + aoCov * 0.22) * (0.55 + 0.45 * wrapDiff);
+    float waxySpec = aaSpec(NdotH, 112.0, specRough) * 0.62 + pow(NdotH, 22.0) * 0.15;
     float softSheen = (softboxA * 0.34 + softboxB * 0.22) * (0.32 + 0.68 * fresnel);
     vec3 ambient = jadeBase * vec3(0.41, 0.42, 0.41) * ao + jadeBase * vec3(1.06, 1.12, 1.08) * sssJade * 0.48;
     vec3 direct = jadeBase * (0.26 + 0.78 * wrapDiff) * ao + jadeBase * sssJade * 0.28;
@@ -850,50 +1072,93 @@ float hash21(vec2 p) {
 }
 #endif
 
+float sidePulseInt2(float x, float w) {
+  float n = floor(x);
+  float r = x - n;
+  float m = min(r, w);
+  return 0.5 * w * n * (n + 1.0 - w) + n * w * r + 0.5 * m * m + w * max(r - w, 0.0);
+}
+
+float sideSinglePulseInt2(float x, float w) {
+  float m = clamp(x, 0.0, w);
+  return 0.5 * m * m + w * max(x - w, 0.0);
+}
+
+float pixelArtBox1D(float coord, float count, float px) {
+  float texel = coord * count;
+  float fwTex = max(px * count, 1e-4);
+  float nearestEdge = floor(texel + 0.5);
+  float aaFrac = clamp((texel - nearestEdge) / fwTex + 0.5, 0.0, 1.0) - 0.5;
+  return clamp((nearestEdge + aaFrac) / count, 0.0, 1.0);
+}
+
 float groove1D(float coord, float count, float px) {
+  if (count < 1.5) return 1.0;
   float cell = 1.0 / count;
-  // Tight hairline sidewall cut groove (zero dark stripe at outer corners!)
-  float outerSafe = smoothstep(0.0, cell * 0.12 + px, min(coord, 1.0 - coord));
-  float gapW = min(cell * 0.028, 0.0018 * pow(cell, 0.25));
-  float local = abs(fract(coord * count) - 0.5) * cell;
-  float distToEdge = cell * 0.5 - local;
-  float g = smoothstep(gapW * 0.40 - px, gapW * 0.90 + px, distToEdge);
-  return mix(1.0, g, outerSafe);
+  float gapW = min(cell * 0.045, 0.0024 * pow(cell, 0.25));
+  float wGrid = clamp(gapW * count, 0.0, 0.95);
+  float p = max(px * count, 1e-4);
+  float uGrid = coord * count;
+  float x0 = fract(uGrid + 0.5 * wGrid);
+  float invP2 = 1.0 / max(p * p, 1e-8);
+  float cov = clamp(
+    (sidePulseInt2(x0 + p, wGrid) - 2.0 * sidePulseInt2(x0, wGrid) + sidePulseInt2(x0 - p, wGrid)) * invP2,
+    0.0,
+    1.0
+  );
+  float margin = p + 0.5 * wGrid;
+  if (uGrid < margin) {
+    float sx = uGrid + 0.5 * wGrid;
+    cov -= clamp((sideSinglePulseInt2(sx + p, wGrid) - 2.0 * sideSinglePulseInt2(sx, wGrid) + sideSinglePulseInt2(sx - p, wGrid)) * invP2, 0.0, 1.0);
+  }
+  if (uGrid > count - margin) {
+    float sx = (uGrid - count) + 0.5 * wGrid;
+    cov -= clamp((sideSinglePulseInt2(sx + p, wGrid) - 2.0 * sideSinglePulseInt2(sx, wGrid) + sideSinglePulseInt2(sx - p, wGrid)) * invP2, 0.0, 1.0);
+  }
+  return 1.0 - clamp(cov, 0.0, 1.0);
 }
 
 void main() {
   // Compute rotation-invariant local slab coordinates from wall vUv.x so 90-deg board turns stay 100% locked!
-  vec2 imgUv;
   float alongCoord;
   float countBefore;
   float countAfter;
   bool cutHitsThisSide;
+  bool isHorizontalWall;
+  float fixedUvCoord;
 
   if (uSideType < 0.5) {
-    alongCoord = clamp(vUv.x, 0.001, 0.999);
-    imgUv = vec2(alongCoord, 0.998);
+    alongCoord = clamp(vUv.x, 0.0001, 0.9999);
+    isHorizontalWall = true;
+    fixedUvCoord = 1.0;
     countBefore = uGridBefore.x;
     countAfter = uGridAfter.x;
     cutHitsThisSide = (uAxis < 0.5);
   } else if (uSideType < 1.5) {
-    alongCoord = clamp(1.0 - vUv.x, 0.001, 0.999);
-    imgUv = vec2(0.998, alongCoord);
+    alongCoord = clamp(1.0 - vUv.x, 0.0001, 0.9999);
+    isHorizontalWall = false;
+    fixedUvCoord = 1.0;
     countBefore = uGridBefore.y;
     countAfter = uGridAfter.y;
     cutHitsThisSide = (uAxis >= 0.5);
   } else if (uSideType < 2.5) {
-    alongCoord = clamp(1.0 - vUv.x, 0.001, 0.999);
-    imgUv = vec2(alongCoord, 0.002);
+    alongCoord = clamp(1.0 - vUv.x, 0.0001, 0.9999);
+    isHorizontalWall = true;
+    fixedUvCoord = 0.0;
     countBefore = uGridBefore.x;
     countAfter = uGridAfter.x;
     cutHitsThisSide = (uAxis < 0.5);
   } else {
-    alongCoord = clamp(vUv.x, 0.001, 0.999);
-    imgUv = vec2(0.002, alongCoord);
+    alongCoord = clamp(vUv.x, 0.0001, 0.9999);
+    isHorizontalWall = false;
+    fixedUvCoord = 0.0;
     countBefore = uGridBefore.y;
     countAfter = uGridAfter.y;
     cutHitsThisSide = (uAxis >= 0.5);
   }
+
+  // Uniform-control-flow L2 screen derivative along wall length
+  float px = max(length(vec2(dFdx(alongCoord), dFdy(alongCoord))), 1e-5);
 
   float splitT = 1.0;
   if (uPassActive > 0.5) {
@@ -919,14 +1184,19 @@ void main() {
     }
   }
 
+  float alongBefore = pixelArtBox1D(alongCoord, countBefore, px);
+  float alongAfter = pixelArtBox1D(alongCoord, countAfter, px);
+  vec2 imgUvBefore = isHorizontalWall ? vec2(alongBefore, fixedUvCoord) : vec2(fixedUvCoord, alongBefore);
+  vec2 imgUvAfter = isHorizontalWall ? vec2(alongAfter, fixedUvCoord) : vec2(fixedUvCoord, alongAfter);
+
   vec3 baseColor;
   if (splitT <= 0.0001) {
-    baseColor = srgbToLinear(texture2D(uTexBefore, imgUv).rgb);
+    baseColor = srgbToLinear(texture2D(uTexBefore, imgUvBefore).rgb);
   } else if (splitT >= 0.9999) {
-    baseColor = srgbToLinear(texture2D(uTexAfter, imgUv).rgb);
+    baseColor = srgbToLinear(texture2D(uTexAfter, imgUvAfter).rgb);
   } else {
-    vec3 colBefore = srgbToLinear(texture2D(uTexBefore, imgUv).rgb);
-    vec3 colAfter = srgbToLinear(texture2D(uTexAfter, imgUv).rgb);
+    vec3 colBefore = srgbToLinear(texture2D(uTexBefore, imgUvBefore).rgb);
+    vec3 colAfter = srgbToLinear(texture2D(uTexAfter, imgUvAfter).rgb);
     baseColor = mix(colBefore, colAfter, smoothstep(0.0, 1.0, splitT));
   }
 
@@ -947,7 +1217,6 @@ void main() {
     }
   #endif
 
-  float px = max(fwidth(alongCoord), 1e-4);
   float groove;
   if (!cutHitsThisSide || splitT <= 0.0001) {
     groove = groove1D(alongCoord, countBefore, px);

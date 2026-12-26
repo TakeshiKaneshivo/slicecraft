@@ -354,8 +354,9 @@ export function renderCroppedSquare(
 
 function makeDataTexture(data: Uint8Array, width: number, height: number): THREE.DataTexture {
   const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
+  // LinearFilter pairs with pixelArtBoxUv in slabShader.ts: razor-sharp tile interiors + anti-aliased boundaries
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.generateMipmaps = false;
