@@ -90,6 +90,8 @@ export interface Messages {
     uploadLabel: string;
     cropTitle: string;
     cropLabel: string;
+    unsupportedFormatError: string;
+    loadFailedError: string;
   };
   tableMaterial: {
     title: string;
@@ -124,7 +126,9 @@ export interface Messages {
     soundLabel: string;
     soundListAriaLabel: string;
     auditionItemTitle: (label: string) => string;
+    auditionStopItemTitle: (label: string) => string;
     auditionCurrentTitle: string;
+    auditionStopCurrentTitle: string;
     auditionPlaying: string;
     auditionIdle: string;
     hands: Record<HandStyle, ShortTitledMeta>;
@@ -154,6 +158,7 @@ export interface Messages {
     toSpecs: string;
     toScene: string;
     exportButton: (totalFrames: number) => string;
+    compatExportButton: (totalFrames: number) => string;
     renderingPct: (pct: number) => string;
     muxing: string;
     preparing: string;

@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Volume2 } from 'lucide-react';
 import { HAND_PRESETS } from '../../engine/handAssets';
 import { SOUND_PRESETS } from '../../engine/soundEngine';
@@ -26,7 +27,8 @@ interface KnifeAudioCardProps {
   onChangeTurnMode: (mode: TurnMode) => void;
   onChangeLeftHand: (enabled: boolean) => void;
   onChangeSound: (style: SoundStyle) => void;
-  onAuditionSound: (style: SoundStyle) => void;
+  onAuditionSound: (style: SoundStyle) => number;
+  onStopAudition: () => void;
 }
 
 const HUMANIZE_IDS: readonly HumanizeLevel[] = ['vivid', 'subtle', 'off'];
@@ -46,19 +48,51 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
   onChangeLeftHand,
   onChangeSound,
   onAuditionSound,
+  onStopAudition,
 }) => {
   const { t } = useI18n();
   const [auditioning, setAuditioning] = useState(false);
   const [auditioningId, setAuditioningId] = useState<SoundStyle | null>(null);
   const [soundMenuOpen, setSoundMenuOpen] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState<number>(0);
+  const [menuPos, setMenuPos] = useState<{
+    left: number;
+    width: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+  } | null>(null);
   const timerRef = useRef<number | null>(null);
   const soundMenuRef = useRef<HTMLDivElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const portalMenuRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
+
+  const updateMenuPosition = useCallback(() => {
+    const btn = triggerBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const gap = 6;
+    const pad = 12;
+    const spaceAbove = rect.top - pad;
+    const spaceBelow = window.innerHeight - rect.bottom - pad;
+    const openUp = spaceAbove >= Math.min(340, spaceBelow) || spaceAbove >= spaceBelow;
+    const avail = Math.max(160, Math.min(360, (openUp ? spaceAbove : spaceBelow) - gap));
+    const width = Math.min(Math.max(rect.width, 280), window.innerWidth - pad * 2);
+    const left = Math.max(pad, Math.min(window.innerWidth - pad - width, rect.left));
+    setMenuPos(
+      openUp
+        ? { left, width, bottom: window.innerHeight - rect.top + gap, maxHeight: avail }
+        : { left, width, top: rect.bottom + gap, maxHeight: avail },
+    );
+  }, []);
 
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      onStopAudition();
     };
-  }, []);
+  }, [onStopAudition]);
 
   useEffect(() => {
     if (isExporting) setSoundMenuOpen(false);
@@ -66,27 +100,81 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
 
   useEffect(() => {
     if (!soundMenuOpen) return;
+    const activeIdx = Math.max(
+      0,
+      SOUND_PRESETS.findIndex((s) => s.id === soundStyle),
+    );
+    setFocusedIndex(activeIdx);
+    updateMenuPosition();
+
     const handlePointerDown = (e: PointerEvent) => {
-      if (soundMenuRef.current && !soundMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        soundMenuRef.current &&
+        !soundMenuRef.current.contains(target) &&
+        (!portalMenuRef.current || !portalMenuRef.current.contains(target))
+      ) {
         setSoundMenuOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSoundMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSoundMenuOpen(false);
+        triggerBtnRef.current?.focus();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFocusedIndex((i) => Math.min(SOUND_PRESETS.length - 1, i + 1));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFocusedIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setFocusedIndex(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setFocusedIndex(SOUND_PRESETS.length - 1);
+      }
     };
+    const handleReflow = () => updateMenuPosition();
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleReflow);
+    window.addEventListener('scroll', handleReflow, true);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleReflow);
+      window.removeEventListener('scroll', handleReflow, true);
     };
-  }, [soundMenuOpen]);
+  }, [soundMenuOpen, soundStyle, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!soundMenuOpen) return;
+    optionRefs.current[focusedIndex]?.scrollIntoView({ block: 'nearest' });
+    optionRefs.current[focusedIndex]?.focus({ preventScroll: true });
+  }, [soundMenuOpen, focusedIndex]);
 
   const activeSoundMeta = t.knifeAudio.sounds[soundStyle];
 
+  const stopAuditionUi = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    onStopAudition();
+    setAuditioning(false);
+    setAuditioningId(null);
+  };
+
   const triggerAudition = (targetStyle: SoundStyle) => {
     if (targetStyle === 'mute') return;
-    onAuditionSound(targetStyle);
+    if (auditioningId === targetStyle) {
+      stopAuditionUi();
+      return;
+    }
+    const durationMs = onAuditionSound(targetStyle);
+    const holdMs = durationMs > 0 ? durationMs : 2800;
     setAuditioning(true);
     setAuditioningId(targetStyle);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
@@ -94,7 +182,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
       setAuditioning(false);
       setAuditioningId(null);
       timerRef.current = null;
-    }, 650);
+    }, holdMs);
   };
 
   const handleAudition = () => {
@@ -264,6 +352,7 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
         <div ref={soundMenuRef} className="relative flex items-center gap-1.5">
           <div className="flex-1 min-w-0">
             <button
+              ref={triggerBtnRef}
               type="button"
               disabled={isExporting}
               aria-haspopup="listbox"
@@ -286,78 +375,112 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
             </button>
           </div>
 
-          {soundMenuOpen && (
-            <div
-              role="listbox"
-              aria-label={t.knifeAudio.soundListAriaLabel}
-              className="liquid-glass absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-2xl p-1.5 shadow-xl max-h-[340px] overflow-y-auto liquid-scroll"
-            >
-              <div className="relative z-10 flex flex-col gap-1">
-                {SOUND_PRESETS.map((opt) => {
-                  const active = opt.id === soundStyle;
-                  const isRowAuditioning = auditioningId === opt.id;
-                  const meta = t.knifeAudio.sounds[opt.id];
-                  return (
-                    <div
-                      key={opt.id}
-                      role="option"
-                      aria-selected={active}
-                      onClick={() => {
-                        onChangeSound(opt.id);
-                        setSoundMenuOpen(false);
-                      }}
-                      className={`w-full rounded-xl px-2.5 py-1.5 text-left transition cursor-pointer ${
-                        active
-                          ? 'liquid-key-active'
-                          : 'hover:bg-white/90 border border-transparent'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`text-xs font-bold whitespace-nowrap truncate ${
-                              active ? 'text-blue-800' : 'text-slate-900'
-                            }`}
-                          >
-                            {meta.label}
-                          </span>
-                          <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/70 whitespace-nowrap">
-                            {meta.tag}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {opt.id !== 'mute' && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                triggerAudition(opt.id);
-                              }}
-                              title={t.knifeAudio.auditionItemTitle(meta.label)}
-                              className={`inline-flex items-center justify-center h-5 w-5 rounded-md border transition cursor-pointer ${
-                                isRowAuditioning
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'bg-white/80 text-blue-700 border-blue-200/80 hover:bg-blue-50'
+          {soundMenuOpen &&
+            menuPos &&
+            createPortal(
+              <div
+                ref={portalMenuRef}
+                role="listbox"
+                aria-label={t.knifeAudio.soundListAriaLabel}
+                style={{
+                  position: 'fixed',
+                  left: `${menuPos.left}px`,
+                  width: `${menuPos.width}px`,
+                  top: menuPos.top !== undefined ? `${menuPos.top}px` : undefined,
+                  bottom: menuPos.bottom !== undefined ? `${menuPos.bottom}px` : undefined,
+                  maxHeight: `${menuPos.maxHeight}px`,
+                  zIndex: 60,
+                  background: 'rgba(250, 252, 255, 0.94)',
+                  backdropFilter: 'blur(28px) saturate(185%)',
+                  WebkitBackdropFilter: 'blur(28px) saturate(185%)',
+                }}
+                className="rounded-2xl border border-white/95 p-1.5 shadow-2xl shadow-blue-950/20 overflow-y-auto liquid-scroll"
+              >
+                <div className="flex flex-col gap-1">
+                  {SOUND_PRESETS.map((opt, idx) => {
+                    const active = opt.id === soundStyle;
+                    const isRowAuditioning = auditioningId === opt.id;
+                    const meta = t.knifeAudio.sounds[opt.id];
+                    return (
+                      <div
+                        key={opt.id}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        role="option"
+                        tabIndex={focusedIndex === idx ? 0 : -1}
+                        aria-selected={active}
+                        onClick={() => {
+                          onChangeSound(opt.id);
+                          setSoundMenuOpen(false);
+                          triggerBtnRef.current?.focus();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onChangeSound(opt.id);
+                            setSoundMenuOpen(false);
+                            triggerBtnRef.current?.focus();
+                          }
+                        }}
+                        className={`w-full rounded-xl px-2.5 py-1.5 text-left transition cursor-pointer outline-none focus:ring-2 focus:ring-blue-400/70 ${
+                          active
+                            ? 'liquid-key-active'
+                            : 'hover:bg-white/95 border border-transparent'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`text-xs font-bold whitespace-nowrap truncate ${
+                                active ? 'text-blue-800' : 'text-slate-900'
                               }`}
                             >
-                              <Volume2 className={`h-3 w-3 ${isRowAuditioning ? 'animate-pulse' : ''}`} />
-                            </button>
-                          )}
-                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
+                              {meta.label}
+                            </span>
+                            <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700 border border-blue-200/70 whitespace-nowrap">
+                              {meta.tag}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {opt.id !== 'mute' && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  triggerAudition(opt.id);
+                                }}
+                                title={
+                                  isRowAuditioning
+                                    ? t.knifeAudio.auditionStopItemTitle(meta.label)
+                                    : t.knifeAudio.auditionItemTitle(meta.label)
+                                }
+                                className={`inline-flex items-center justify-center h-5 w-5 rounded-md border transition cursor-pointer ${
+                                  isRowAuditioning
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white/85 text-blue-700 border-blue-200/80 hover:bg-blue-50'
+                                }`}
+                              >
+                                <Volume2 className={`h-3 w-3 ${isRowAuditioning ? 'animate-pulse' : ''}`} />
+                              </button>
+                            )}
+                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />}
+                          </div>
                         </div>
+                        <p
+                          title={meta.desc}
+                          className="text-xs text-slate-500 leading-snug mt-0.5 truncate whitespace-nowrap"
+                        >
+                          {meta.desc}
+                        </p>
                       </div>
-                      <p
-                        title={meta.desc}
-                        className="text-xs text-slate-500 leading-snug mt-0.5 truncate whitespace-nowrap"
-                      >
-                        {meta.desc}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                    );
+                  })}
+                </div>
+              </div>,
+              document.body,
+            )}
 
           <button
             type="button"
@@ -367,7 +490,11 @@ export const KnifeAudioCard: React.FC<KnifeAudioCardProps> = ({
               auditioning ? 'liquid-key-active text-blue-800' : 'liquid-key text-blue-700'
             } inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold whitespace-nowrap disabled:opacity-40 cursor-pointer`}
             style={!auditioning ? { borderColor: 'rgba(59, 130, 246, 0.52)' } : undefined}
-            title={t.knifeAudio.auditionCurrentTitle}
+            title={
+              auditioning
+                ? t.knifeAudio.auditionStopCurrentTitle
+                : t.knifeAudio.auditionCurrentTitle
+            }
           >
             <Volume2 className={`h-3.5 w-3.5 shrink-0 ${auditioning ? 'animate-pulse' : ''}`} />
             <span>{auditioning ? t.knifeAudio.auditionPlaying : t.knifeAudio.auditionIdle}</span>

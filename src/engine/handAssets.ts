@@ -14,16 +14,6 @@ export interface HandPresetMeta {
 
 export const HAND_PRESETS: readonly HandPresetMeta[] = [
   {
-    id: 'bare-chef',
-    label: '真实人手 + 实拍牛刀',
-    shortLabel: '真实人手',
-    vibe: '自然居家感',
-    textureUrl: '/textures/hands/bare-chef.webp',
-    shadowUrl: '/textures/hands/hand-shadow.webp',
-    leftTextureUrl: '/textures/hands/bare-left.webp',
-    leftShadowUrl: '/textures/hands/bare-left-shadow.webp',
-  },
-  {
     id: 'glove-chef',
     label: '黑手套主厨 + 实拍牛刀',
     shortLabel: '黑手套主厨',
@@ -32,6 +22,16 @@ export const HAND_PRESETS: readonly HandPresetMeta[] = [
     shadowUrl: '/textures/hands/hand-shadow.webp',
     leftTextureUrl: '/textures/hands/glove-left.webp',
     leftShadowUrl: '/textures/hands/glove-left-shadow.webp',
+  },
+  {
+    id: 'bare-chef',
+    label: '真实人手 + 实拍牛刀',
+    shortLabel: '真实人手',
+    vibe: '自然居家感',
+    textureUrl: '/textures/hands/bare-chef.webp',
+    shadowUrl: '/textures/hands/hand-shadow.webp',
+    leftTextureUrl: '/textures/hands/bare-left.webp',
+    leftShadowUrl: '/textures/hands/bare-left-shadow.webp',
   },
   {
     id: 'real-knife',

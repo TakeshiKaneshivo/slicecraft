@@ -134,8 +134,7 @@
 }
 
 /* L2/E3 Dual-Rim Liquid Glass Button — 360° optical refraction rim & pure white inner highlight */
-.liquid-key,
-.liquid-btn {
+.liquid-key {
   background: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.92) 0%,
@@ -154,8 +153,7 @@
     background 130ms ease;
 }
 
-.liquid-key:hover:not(:disabled),
-.liquid-btn:hover:not(:disabled) {
+.liquid-key:hover:not(:disabled) {
   transform: translateY(-0.5px);
   background: linear-gradient(
     180deg,
@@ -169,8 +167,7 @@
     inset 0 -2px 5px rgba(96, 165, 250, 0.24);
 }
 
-.liquid-key:active:not(:disabled),
-.liquid-btn:active:not(:disabled) {
+.liquid-key:active:not(:disabled) {
   transform: translateY(0.5px);
   box-shadow:
     0 1px 3px rgba(37, 99, 235, 0.12),
@@ -206,12 +203,6 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
-/* Soft sky-crystal description callout box */
-.liquid-info-box {
-  background: rgba(239, 246, 255, 0.72);
-  border: 1px solid rgba(191, 219, 254, 0.78);
-}
-
 /* Sticky frosted bottom footer inside the left control dock */
 .liquid-footer {
   background: linear-gradient(
@@ -242,18 +233,6 @@
   box-shadow:
     0 14px 28px -6px rgba(37, 99, 235, 0.48),
     inset 0 1.5px 1.5px rgba(255, 255, 255, 0.52);
-}
-
-/* Hairline optical glass divider */
-.liquid-divider {
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(100, 116, 139, 0.16) 18%,
-    rgba(100, 116, 139, 0.16) 82%,
-    transparent
-  );
 }
 }
 

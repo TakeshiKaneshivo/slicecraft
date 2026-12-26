@@ -10,7 +10,7 @@ interface ImageCropModalProps {
   onConfirm: (crop: CropRect) => void;
 }
 
-const VIEW_SIZE = 340;
+const DEFAULT_VIEW_SIZE = 340;
 
 function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
   const rect = e.currentTarget.getBoundingClientRect();
@@ -31,8 +31,12 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const imgH = image.naturalHeight;
   const minSide = Math.min(imgW, imgH);
 
-  // Scale at zoom=1 fills the 340x340 crop window exactly on the shorter dimension
-  const baseScale = VIEW_SIZE / minSide;
+  const cropBoxRef = useRef<HTMLDivElement | null>(null);
+  const [viewSize, setViewSize] = useState<number>(DEFAULT_VIEW_SIZE);
+  const viewSizeRef = useRef<number>(DEFAULT_VIEW_SIZE);
+
+  // Scale at zoom=1 fills the square crop window exactly on the shorter dimension
+  const baseScale = viewSize / minSide;
 
   const [zoom, setZoom] = useState<number>(() => {
     if (!initialCrop) return 1;
@@ -42,7 +46,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const [offset, setOffset] = useState<{ x: number; y: number }>(() => {
     if (!initialCrop) return { x: 0, y: 0 };
     const z = Math.max(1, Math.min(4, minSide / initialCrop.sizePx));
-    const scale = baseScale * z;
+    const scale = (DEFAULT_VIEW_SIZE / minSide) * z;
     const cropCenterX = initialCrop.srcX + initialCrop.sizePx / 2;
     const cropCenterY = initialCrop.srcY + initialCrop.sizePx / 2;
     return {
@@ -50,6 +54,48 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       y: (imgH / 2 - cropCenterY) * scale,
     };
   });
+
+  // Track responsive square crop box size on narrow (<364px) screens so coords stay 1:1 exact
+  useEffect(() => {
+    const el = cropBoxRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const next = Math.max(120, Math.round(el.getBoundingClientRect().width));
+      const prev = viewSizeRef.current;
+      if (next > 0 && next !== prev) {
+        const ratio = next / prev;
+        viewSizeRef.current = next;
+        setViewSize(next);
+        setOffset((o) => ({ x: o.x * ratio, y: o.y * ratio }));
+      }
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Native non-passive wheel listener avoids React 19 passive warning & blocks page scroll
+  useEffect(() => {
+    const el = cropBoxRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = -e.deltaY * 0.0018;
+      setZoom((z) => Math.max(1, Math.min(4, +(z + delta).toFixed(3))));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Escape key dismisses modal
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onCancel]);
 
   const dragRef = useRef<{
     dragging: boolean;
@@ -64,14 +110,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       const scale = baseScale * z;
       const dispW = imgW * scale;
       const dispH = imgH * scale;
-      const maxX = Math.max(0, (dispW - VIEW_SIZE) / 2);
-      const maxY = Math.max(0, (dispH - VIEW_SIZE) / 2);
+      const maxX = Math.max(0, (dispW - viewSize) / 2);
+      const maxY = Math.max(0, (dispH - viewSize) / 2);
       return {
         x: Math.max(-maxX, Math.min(maxX, ox)),
         y: Math.max(-maxY, Math.min(maxY, oy)),
       };
     },
-    [baseScale, imgW, imgH],
+    [baseScale, imgW, imgH, viewSize],
   );
 
   useEffect(() => {
@@ -100,15 +146,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     dragRef.current.dragging = false;
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const delta = -e.deltaY * 0.0018;
-    setZoom((z) => Math.max(1, Math.min(4, +(z + delta).toFixed(3))));
-  };
-
   const handleConfirm = () => {
     const scale = baseScale * zoom;
-    const sizePx = VIEW_SIZE / scale;
+    const sizePx = viewSize / scale;
     const centerSrcX = imgW / 2 - offset.x / scale;
     const centerSrcY = imgH / 2 - offset.y / scale;
     const srcX = Math.max(0, Math.min(imgW - sizePx, centerSrcX - sizePx / 2));
@@ -159,13 +199,12 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
         <div className="relative z-10 flex flex-col items-center gap-4 p-3 sm:p-5">
           <div
-            className="relative overflow-hidden rounded-2xl border-2 border-white/95 bg-slate-900/5 select-none touch-none cursor-grab active:cursor-grabbing shadow-lg shadow-blue-950/10 max-w-full"
-            style={{ width: VIEW_SIZE, height: VIEW_SIZE }}
+            ref={cropBoxRef}
+            className="relative w-full max-w-[340px] aspect-square overflow-hidden rounded-2xl border-2 border-white/95 bg-slate-900/5 select-none touch-none cursor-grab active:cursor-grabbing shadow-lg shadow-blue-950/10"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            onWheel={handleWheel}
           >
             <img
               src={image.src}

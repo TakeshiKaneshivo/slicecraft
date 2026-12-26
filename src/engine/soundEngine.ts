@@ -1,5 +1,5 @@
 import { mapRhythmStrikeProgress } from './timeline';
-import type { CutPass, SoundStyle, TimelineSchedule } from './types';
+import type { CutPass, SoundStyle, TimelineSchedule, TurnMode } from './types';
 
 export interface SoundPresetMeta {
   id: SoundStyle;
@@ -9,8 +9,8 @@ export interface SoundPresetMeta {
 }
 
 export const SOUND_PRESETS: readonly SoundPresetMeta[] = [
-  { id: 'bamboo', label: '竹韵空灵', tag: '默认 · 治愈', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
-  { id: 'jelly-mochi', label: 'Q 弹糯果冻', tag: '软糯 · 水润Q弹', desc: '湿滑凝胶回弹 + 露滴 Fmaj7 泛音' },
+  { id: 'jelly-mochi', label: 'Q 弹糯果冻', tag: '默认 · 水润Q弹', desc: '湿滑凝胶回弹 + 露滴 Fmaj9 升华泛音' },
+  { id: 'bamboo', label: '竹韵空灵', tag: '空灵 · 治愈', desc: '清脆竹筒叩击 + 拇指琴竹风铃' },
   { id: 'ice-crackle', label: '冰糖碎晶', tag: '极脆 · 冰裂清甜', desc: '双段冰糖脆裂 + 钢片琴 Gmaj9 泛音' },
   { id: 'jade-chime', label: '温润玉磬', tag: '温润 · 高级治愈', desc: '和田玉珠圆润轻叩 + 宫调玉磬空灵石韵' },
   { id: 'kinetic-crunch', label: '沙沙动力沙', tag: '解压 · 颗粒沙脆', desc: '五粒级联石英干松沙裂 + 暖木轻律动' },
@@ -25,7 +25,7 @@ export const SOUND_PRESETS: readonly SoundPresetMeta[] = [
 ];
 
 export interface SoundEvent {
-  type: 'strike' | 'whoosh' | 'finale';
+  type: 'strike' | 'whoosh' | 'outro-turn' | 'finale';
   time: number;
   passIndex: number;
   round: number;
@@ -36,6 +36,12 @@ export interface SoundEvent {
   pan: number;
   accent: number;
   globalProgress: number;
+  /** True on the very last blade strike before the outro turn/bloom */
+  isFinalCut?: boolean;
+  /** Remaining duration available for the outro finale resonance (seconds) */
+  tailDuration?: number;
+  /** Active board rotation mode driving stereo pan and outro transition foley */
+  turnMode?: TurnMode;
 }
 
 // Musical scales across 3.5 octaves
@@ -123,6 +129,7 @@ function midiToHz(midi: number): number {
 
 const noiseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();
 const impulseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();
+const finaleImpulseCache = new WeakMap<BaseAudioContext, AudioBuffer>();
 
 function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   const cached = noiseBufferCache.get(ctx);
@@ -195,7 +202,49 @@ function getTabletopImpulse(ctx: BaseAudioContext): AudioBuffer {
   return buf;
 }
 
-export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
+/**
+ * Deterministic 1.45s velvety stereo shimmer reverb impulse reserved strictly for
+ * the 4-stage cinematic outro bloom & turn swell (keeps regular cuts razor-crisp).
+ */
+function getFinaleShimmerImpulse(ctx: BaseAudioContext): AudioBuffer {
+  const cached = finaleImpulseCache.get(ctx);
+  if (cached) return cached;
+
+  const sr = ctx.sampleRate;
+  const durSec = 1.45;
+  const len = Math.floor(sr * durSec);
+  const buf = ctx.createBuffer(2, len, sr);
+  const chL = buf.getChannelData(0);
+  const chR = buf.getChannelData(1);
+
+  let seed = 0x7a93c11d;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+  };
+
+  let lpL = 0;
+  let lpR = 0;
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    const pre = Math.min(1, t / 0.018);
+    const env = pre * Math.pow(1 - t / durSec, 2.2) * Math.exp(-t * 2.1) * 0.34;
+    lpL = lpL * 0.72 + rand() * 0.28;
+    lpR = lpR * 0.72 + rand() * 0.28;
+    chL[i] = lpL * env;
+    chR[i] = lpR * env;
+  }
+
+  finaleImpulseCache.set(ctx, buf);
+  return buf;
+}
+
+export function buildSoundEvents(
+  schedule: TimelineSchedule,
+  turnMode: TurnMode = 'board-turn',
+): SoundEvent[] {
   const events: SoundEvent[] = [];
   const { passes } = schedule;
   const totalPasses = passes.length;
@@ -204,6 +253,7 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
     const pass: CutPass = passes[pIdx];
     const count = pass.rhythmCuts;
     const sweepSpan = Math.max(0.001, pass.lastCutTime - pass.firstCutTime);
+    const isFinalPass = pIdx === totalPasses - 1;
 
     const strikeTimes = new Float64Array(count);
     const strikeFracs = new Float64Array(count);
@@ -219,6 +269,7 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
     for (let i = 0; i < count; i++) {
       const time = strikeTimes[i];
       const frac = strikeFracs[i];
+      const isFinalCut = isFinalPass && i === count - 1;
       const localInterval =
         count <= 1
           ? pass.rhythmInterval
@@ -252,12 +303,23 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         }
       }
 
-      // Stereo pan tracks exact spatial blade position (respecting bidirectional sweepDir!)
+      // Stereo pan tracks exact world-space X blade position:
+      // - Vertical pass: x = coord -> (spatialFrac - 0.5) * 1.18
+      // - Board-turn horizontal pass: slab rotated -PI/2, blade sweeps x = -coord -> (0.5 - spatialFrac) * 1.18
+      // - Wrist-turn horizontal pass: blade sits centered along Z -> gentle narrow shimmer without harsh jitter
       const spatialFrac = pass.sweepDir >= 0 ? frac : 1 - frac;
-      const pan =
+      let pan =
         pass.axis === 'vertical'
           ? (spatialFrac - 0.5) * 1.18
-          : (0.5 - spatialFrac) * 0.55 + (i % 2 === 0 ? -1 : 1) * 0.11;
+          : turnMode === 'board-turn'
+            ? (0.5 - spatialFrac) * 1.18
+            : (0.5 - spatialFrac) * 0.35 + (i % 2 === 0 ? -1 : 1) * 0.06;
+
+      // Stage 1: Final cut settles gently toward center with authoritative landing accent
+      if (isFinalCut) {
+        pan *= 0.35;
+        accent = Math.max(accent, 1.14);
+      }
 
       events.push({
         type: 'strike',
@@ -271,6 +333,8 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         pan,
         accent,
         globalProgress,
+        isFinalCut,
+        turnMode,
       });
     }
 
@@ -291,24 +355,51 @@ export function buildSoundEvents(schedule: TimelineSchedule): SoundEvent[] {
         pan: pass.axis === 'vertical' ? 0.25 : -0.25,
         accent: 0.8,
         globalProgress: (pIdx + 1) / totalPasses,
+        turnMode,
       });
     }
   }
 
   const lastPass = passes[passes.length - 1];
   if (lastPass) {
+    // Stage 2: Outro turn/retreat breath synced with timeline.ts exitDur = 0.68s
+    const isBoardTurn = turnMode === 'board-turn';
+    const turnOffset = 0.02;
+    const turnDur = isBoardTurn ? 0.62 : 0.34;
+    const turnTime = Math.min(Math.max(0, schedule.duration - 0.5), lastPass.endTime + turnOffset);
     events.push({
-      type: 'finale',
-      time: lastPass.lastCutTime + 0.06,
+      type: 'outro-turn',
+      time: turnTime,
       passIndex: passes.length - 1,
       round: lastPass.round,
-      axis: 'horizontal',
+      axis: lastPass.axis,
       cutIndex: 0,
       numCuts: 1,
-      cutInterval: 1,
+      cutInterval: turnDur,
       pan: 0,
       accent: 1,
       globalProgress: 1,
+      turnMode,
+    });
+
+    // Stage 3: Full harmonic bloom locked to upright reveal frame
+    const bloomDelay = isBoardTurn ? 0.62 : 0.28;
+    const bloomTime = Math.min(Math.max(0, schedule.duration - 0.85), lastPass.endTime + bloomDelay);
+    const tailDuration = Math.max(0.85, schedule.duration - bloomTime - 0.14);
+    events.push({
+      type: 'finale',
+      time: bloomTime,
+      passIndex: passes.length - 1,
+      round: lastPass.round,
+      axis: lastPass.axis,
+      cutIndex: 0,
+      numCuts: 1,
+      cutInterval: tailDuration,
+      pan: 0,
+      accent: 1,
+      globalProgress: 1,
+      tailDuration,
+      turnMode,
     });
   }
 
@@ -460,15 +551,72 @@ function scheduleTone(
   osc.stop(t0 + dur + 0.016);
 }
 
+function scheduleTonePan(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  t0: number,
+  fStart: number,
+  fEnd: number,
+  dur: number,
+  amp: number,
+  panVal: number,
+  wave: OscillatorType = 'sine',
+  attack = 0.004,
+): void {
+  const panner =
+    typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+  const target: AudioNode = panner ?? dest;
+  if (panner) {
+    panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, panVal)), t0);
+    panner.connect(dest);
+  }
+  scheduleTone(ctx, target, t0, fStart, fEnd, dur, amp, wave, attack);
+}
+
+function scheduleNoiseBurstPan(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  t0: number,
+  freq: number,
+  Q: number,
+  dur: number,
+  amp: number,
+  offsetSeed: number,
+  panVal: number,
+  filterType: BiquadFilterType = 'bandpass',
+  freqEnd?: number,
+  attack = 0.0006,
+): void {
+  const panner =
+    typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+  const target: AudioNode = panner ?? dest;
+  if (panner) {
+    panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, panVal)), t0);
+    panner.connect(dest);
+  }
+  scheduleNoiseBurst(ctx, target, t0, freq, Q, dur, amp, offsetSeed, filterType, freqEnd, attack);
+}
+
 export function triggerSoundEvent(
   ctx: BaseAudioContext,
   destination: AudioNode,
   ev: SoundEvent,
   when: number,
   style: SoundStyle,
+  finaleDestination?: AudioNode,
 ): void {
   if (style === 'mute') return;
   const t0 = Math.max(ctx.currentTime, when);
+
+  if (ev.type === 'outro-turn') {
+    triggerOutroTurn(ctx, finaleDestination ?? destination, t0, ev, style);
+    return;
+  }
+
+  if (ev.type === 'finale') {
+    triggerFinaleChord(ctx, finaleDestination ?? destination, t0, ev, style);
+    return;
+  }
 
   const panner =
     typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
@@ -480,11 +628,6 @@ export function triggerSoundEvent(
 
   if (ev.type === 'whoosh') {
     triggerWhoosh(ctx, target, t0, ev.cutInterval, ev.globalProgress, style);
-    return;
-  }
-
-  if (ev.type === 'finale') {
-    triggerFinaleChord(ctx, target, t0, style);
     return;
   }
 
@@ -514,10 +657,19 @@ export function triggerSoundEvent(
   const rrPitch = Math.pow(2, (rr * 5) / 1200); // +/- 5 cents organic breath
   const qSoft = strikeHz > 16 ? Math.max(0.76, 1 - ((strikeHz - 16) / 22) * 0.22) : 1.0;
   // On high-speed weak grains, slightly trim low-body tail so strong 4/8 beats punch through clearly
-  const isStrongGrain = ev.accent >= 0.86 || strikeHz <= 16;
-  const grainBodyMul = isStrongGrain ? 1.0 : 0.78;
-  const masterGain = ev.accent * densityGain;
+  const isFinal = Boolean(ev.isFinalCut);
+  const isStrongGrain = isFinal || ev.accent >= 0.86 || strikeHz <= 16;
+  const grainBodyMul = isFinal ? 2.2 : isStrongGrain ? 1.0 : 0.78;
+  const finalTailMul = isFinal ? 2.3 : 1.0;
+  const masterGain = ev.accent * densityGain * (isFinal ? 1.18 : 1.0);
+  const toneDest: AudioNode = isFinal && finaleDestination ? finaleDestination : target;
   const prog = ev.globalProgress;
+
+  // Stage 1 grounding octave sub-pulse on the final blade landing (links fast sweep into outro turn)
+  if (isFinal) {
+    const subFreq = style === 'crispy-asmr' ? 112 : 138;
+    scheduleTone(ctx, toneDest, t0, subFreq, subFreq * 0.62, 0.24, 0.24 * densityGain, 'sine', 0.002);
+  }
 
   if (style === 'bamboo') {
     // Bamboo Kalimba & Wind Chime (Default)
@@ -527,8 +679,8 @@ export function triggerSoundEvent(
     scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.475, bodyDur, 0.30 * masterGain, 'triangle', 0.0007);
     scheduleNoiseBurst(ctx, target, t0, (2500 + prog * 1600) * hiWarmth * rrFilt, 5.2 * qSoft, Math.max(0.008, Math.min(0.015, ev.cutInterval * 0.35)), 0.35 * masterGain, seed);
     // Plucked kalimba tine + sparkling wind-chime overtones
-    const tineDec = Math.max(0.032, Math.min(0.32, ev.cutInterval * 1.55 + 0.036));
-    scheduleTone(ctx, target, t0, freq, freq * 0.998, tineDec, 0.31 * masterGain, 'sine', 0.0006);
+    const tineDec = Math.max(0.032, Math.min(0.48, ev.cutInterval * 1.55 + 0.036)) * finalTailMul;
+    scheduleTone(ctx, toneDest, t0, freq, freq * 0.998, Math.min(0.55, tineDec), 0.31 * masterGain, 'sine', 0.0006);
     scheduleTone(ctx, target, t0, freq * 2.92, freq * 2.91, Math.min(0.046, tineDec * 0.35), 0.105 * hiWarmth * masterGain, 'sine', 0.0004);
     if (isStrongGrain) {
       scheduleTone(ctx, target, t0, freq * 5.8, freq * 5.8, 0.018, 0.040 * hiWarmth * masterGain, 'sine', 0.0003);
@@ -569,8 +721,8 @@ export function triggerSoundEvent(
     const freq = pickScaleFrequency(ev, JELLY_MOCHI_MIDI) * rrPitch;
     const dropDur = Math.max(0.020, Math.min(0.055, ev.cutInterval * 0.52));
     scheduleTone(ctx, target, t0 + 0.004, freq * 0.58, freq * 1.01, dropDur, 0.24 * masterGain, 'sine', 0.003);
-    const tailDur = Math.max(0.042, Math.min(0.28, ev.cutInterval * 1.45 + 0.04));
-    scheduleTone(ctx, target, t0 + 0.003, freq, freq * 0.996, tailDur, 0.27 * masterGain, 'sine', 0.0045);
+    const tailDur = Math.max(0.042, Math.min(0.50, (ev.cutInterval * 1.45 + 0.04) * finalTailMul));
+    scheduleTone(ctx, toneDest, t0 + 0.003, freq, freq * 0.996, tailDur, 0.27 * masterGain, 'sine', 0.0045);
     if (isStrongGrain) {
       scheduleTone(ctx, target, t0 + 0.004, freq * 2.0, freq * 1.995, Math.min(0.075, tailDur * 0.4), 0.065 * hiWarmth * masterGain, 'sine', 0.004);
     }
@@ -588,8 +740,8 @@ export function triggerSoundEvent(
     scheduleTone(ctx, target, t0 + 0.0008, (345 + prog * 150) * rrPitch, (118 + prog * 55) * rrPitch, bodyDur, 0.34 * masterGain, 'triangle', 0.0005);
 
     const freq = pickScaleFrequency(ev, ICE_CRACKLE_MIDI) * rrPitch;
-    const bellDur = Math.max(0.038, Math.min(0.32, ev.cutInterval * 1.55 + 0.04));
-    scheduleTone(ctx, target, t0, freq, freq, bellDur, 0.29 * masterGain, 'sine', 0.0005);
+    const bellDur = Math.max(0.038, Math.min(0.52, (ev.cutInterval * 1.55 + 0.04) * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, freq, freq, bellDur, 0.29 * masterGain, 'sine', 0.0005);
     scheduleTone(ctx, target, t0, freq * 2.0, freq * 2.0, Math.min(0.10, bellDur * 0.45), 0.12 * hiWarmth * masterGain, 'sine', 0.0004);
     if (isStrongGrain) {
       scheduleTone(ctx, target, t0, freq * 3.01, freq * 3.01, 0.042, 0.062 * hiWarmth * masterGain, 'sine', 0.0003);
@@ -604,8 +756,8 @@ export function triggerSoundEvent(
     scheduleNoiseBurst(ctx, target, t0, (3400 + prog * 900) * hiWarmth * rrFilt, 5.5 * qSoft, clickDur * 0.75, 0.19 * hiWarmth * masterGain, seed + 3, 'bandpass', undefined, 0.0012);
 
     const freq = pickScaleFrequency(ev, JADE_CHIME_MIDI) * rrPitch;
-    const resDur = Math.max(0.056, Math.min(0.46, ev.cutInterval * 1.9 + 0.06));
-    scheduleTone(ctx, target, t0, freq, freq * 0.999, resDur, 0.36 * masterGain, 'sine', 0.0016);
+    const resDur = Math.max(0.056, Math.min(0.68, (ev.cutInterval * 1.9 + 0.06) * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, freq, freq * 0.999, resDur, 0.36 * masterGain, 'sine', 0.0016);
     scheduleTone(ctx, target, t0, freq * 0.5, freq * 0.498, Math.min(0.09, resDur * 0.35) * grainBodyMul, 0.16 * masterGain, 'sine', 0.002);
     scheduleTone(ctx, target, t0, freq * 2.752, freq * 2.75, Math.min(0.11, resDur * 0.32), 0.095 * hiWarmth * masterGain, 'sine', 0.001);
     return;
@@ -627,8 +779,8 @@ export function triggerSoundEvent(
     const thumpDur = Math.max(0.018, Math.min(0.065, ev.cutInterval * 0.65)) * grainBodyMul;
     scheduleTone(ctx, target, t0 + 0.003, (158 + prog * 55) * rrPitch, (66 + prog * 28) * rrPitch, thumpDur, 0.44 * masterGain, 'triangle', 0.0025);
     const freq = pickScaleFrequency(ev, KINETIC_WOOD_MIDI) * rrPitch;
-    const woodDur = Math.max(0.030, Math.min(0.16, ev.cutInterval * 1.1));
-    scheduleTone(ctx, target, t0 + 0.002, freq * 0.5, freq * 0.498, woodDur, 0.17 * masterGain, 'sine', 0.002);
+    const woodDur = Math.max(0.030, Math.min(0.34, ev.cutInterval * 1.1 * finalTailMul));
+    scheduleTone(ctx, toneDest, t0 + 0.002, freq * 0.5, freq * 0.498, woodDur, 0.17 * masterGain, 'sine', 0.002);
     return;
   }
 
@@ -640,8 +792,8 @@ export function triggerSoundEvent(
     const freq = pickScaleFrequency(ev, PORCELAIN_RAIN_MIDI) * rrPitch;
     const dropDur = Math.max(0.016, Math.min(0.034, ev.cutInterval * 0.45));
     scheduleTone(ctx, target, t0 + 0.001, freq * 0.68, freq * 1.05, dropDur, 0.28 * masterGain, 'sine', 0.0008);
-    const tailDur = Math.max(0.042, Math.min(0.30, ev.cutInterval * 1.5 + 0.04));
-    scheduleTone(ctx, target, t0, freq, freq, tailDur, 0.28 * masterGain, 'sine', 0.0006);
+    const tailDur = Math.max(0.042, Math.min(0.52, (ev.cutInterval * 1.5 + 0.04) * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, freq, freq, tailDur, 0.28 * masterGain, 'sine', 0.0006);
     if (isStrongGrain) {
       scheduleTone(ctx, target, t0, freq * 2.96, freq * 2.96, 0.048, 0.088 * hiWarmth * masterGain, 'sine', 0.0004);
     }
@@ -655,8 +807,8 @@ export function triggerSoundEvent(
     scheduleTone(ctx, target, t0, (225 + prog * 85) * rrPitch, (108 + prog * 45) * rrPitch, bodyDur, 0.24 * masterGain, 'triangle', 0.0006);
 
     const freq = pickScaleFrequency(ev, CANDY_MUSICBOX_MIDI) * rrPitch;
-    const boxDur = Math.max(0.044, Math.min(0.38, ev.cutInterval * 1.7 + 0.05));
-    scheduleTone(ctx, target, t0, freq, freq, boxDur, 0.31 * masterGain, 'sine', 0.0004);
+    const boxDur = Math.max(0.044, Math.min(0.62, (ev.cutInterval * 1.7 + 0.05) * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, freq, freq, boxDur, 0.31 * masterGain, 'sine', 0.0004);
     scheduleTone(ctx, target, t0, freq * 2.98, freq * 2.98, Math.min(0.11, boxDur * 0.42), 0.125 * hiWarmth * masterGain, 'sine', 0.0003);
     if (isStrongGrain) {
       scheduleTone(ctx, target, t0, freq * 6.18, freq * 6.18, 0.028, 0.052 * hiWarmth * masterGain, 'sine', 0.0002);
@@ -675,8 +827,8 @@ export function triggerSoundEvent(
     scheduleTone(ctx, target, t0 + 0.0018, (290 + prog * 170) * rrPitch, (92 + prog * 62) * rrPitch, bodyDur, 0.36 * masterGain, 'triangle', 0.0008);
 
     const freq = pickScaleFrequency(ev, CRYSTAL_MAJ9_MIDI) * rrPitch;
-    const dec = Math.max(0.034, Math.min(0.28, ev.cutInterval * 1.45 + 0.034));
-    scheduleTone(ctx, target, t0, freq, freq, dec, 0.30 * masterGain, 'sine', 0.0008);
+    const dec = Math.max(0.034, Math.min(0.52, (ev.cutInterval * 1.45 + 0.034) * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, freq, freq, dec, 0.30 * masterGain, 'sine', 0.0008);
     scheduleTone(ctx, target, t0, freq * 2.756, freq * 2.756, Math.min(0.056, dec * 0.42), 0.118 * hiWarmth * masterGain, 'sine', 0.0005);
     if (isStrongGrain) {
       scheduleTone(ctx, target, t0, freq * 5.4, freq * 5.4, 0.024, 0.054 * hiWarmth * masterGain, 'sine', 0.0004);
@@ -693,8 +845,8 @@ export function triggerSoundEvent(
     // Deep creamy switch bottom-out
     scheduleTone(ctx, target, t0, 355 * pitchStep, 122 * Math.pow(pitchStep, 0.7), bodyDur, 0.64 * masterGain, 'triangle', 0.0006);
     // Signature jade-tile / PBT cavity ping
-    const cavDur = Math.max(0.010, Math.min(0.029, ev.cutInterval * 0.45));
-    scheduleTone(ctx, target, t0, 940 * pitchStep, 760 * pitchStep, cavDur, 0.33 * masterGain, 'sine', 0.0005);
+    const cavDur = Math.max(0.010, Math.min(0.09, ev.cutInterval * 0.45 * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, 940 * pitchStep, 760 * pitchStep, cavDur, 0.33 * masterGain, 'sine', 0.0005);
     // Double crisp tactile marble click
     scheduleNoiseBurst(ctx, target, t0, (3750 + softProg * 1650) * hiWarmth * rrFilt, 2.9 * qSoft, 0.011, 0.47 * masterGain, seed);
     if (isStrongGrain) {
@@ -732,8 +884,8 @@ export function triggerSoundEvent(
     if (ev.accent > 0.94 && ev.cutIndex > 0 && ev.round <= 6 && freq * 2 < ctx.sampleRate * 0.42) {
       freq *= 1.5; // playful fifth pop on strong accents
     }
-    const pDec = Math.max(0.028, Math.min(0.17, ev.cutInterval * 1.15));
-    scheduleTone(ctx, target, t0, freq, freq, pDec, 0.25 * masterGain, 'triangle', 0.0006);
+    const pDec = Math.max(0.028, Math.min(0.38, ev.cutInterval * 1.15 * finalTailMul));
+    scheduleTone(ctx, toneDest, t0, freq, freq, pDec, 0.25 * masterGain, 'triangle', 0.0006);
     return;
   }
 
@@ -748,8 +900,8 @@ export function triggerSoundEvent(
   scheduleNoiseBurst(ctx, target, t0, (2200 + prog * 2100 + passFrac * 620) * hiWarmth * rrFilt, 2.1 * qSoft, snapDur, 0.45 * masterGain, seed);
 
   const freq = pickScaleFrequency(ev, C_PENTATONIC_MIDI) * rrPitch;
-  const toneDecay = Math.max(0.030, Math.min(0.24, ev.cutInterval * 1.35 + 0.026));
-  scheduleTone(ctx, target, t0, freq, freq, toneDecay, 0.29 * masterGain, 'sine', 0.003);
+  const toneDecay = Math.max(0.030, Math.min(0.46, (ev.cutInterval * 1.35 + 0.026) * finalTailMul));
+  scheduleTone(ctx, toneDest, t0, freq, freq, toneDecay, 0.29 * masterGain, 'sine', 0.003);
   if (isStrongGrain) {
     scheduleTone(ctx, target, t0, freq * 3.98, freq * 3.98, Math.min(0.052, toneDecay * 0.38), 0.28 * 0.22 * hiWarmth * masterGain, 'sine', 0.0018);
   }
@@ -799,37 +951,275 @@ function triggerWhoosh(
   src.start(t0, 0.05, dur + 0.02);
 }
 
+interface FinalePackSpec {
+  rootPad: readonly number[];
+  chord: readonly number[];
+  spreadMax: number;
+  partialMult?: number;
+  attack?: number;
+  amp?: number;
+  padDurMax?: number;
+  mode:
+    | 'jelly'
+    | 'bamboo'
+    | 'ice'
+    | 'jade'
+    | 'kinetic'
+    | 'porcelain'
+    | 'musicbox'
+    | 'crystal'
+    | 'mahjong'
+    | 'bubble'
+    | 'musical';
+}
+
+const FINALE_SPECS: Record<Exclude<SoundStyle, 'crispy-asmr' | 'mute'>, FinalePackSpec> = {
+  'jelly-mochi': {
+    rootPad: [53, 60], // F3 + C4
+    chord: [65, 69, 72, 76, 79, 81, 86], // Fmaj9/13
+    spreadMax: 0.068,
+    partialMult: 2.0,
+    attack: 0.015,
+    amp: 0.115,
+    mode: 'jelly',
+  },
+  bamboo: {
+    rootPad: [50, 57], // D3 + A3
+    chord: [62, 69, 74, 76, 81, 86, 91], // Yo Dmaj9/add11
+    spreadMax: 0.072,
+    partialMult: 2.92,
+    attack: 0.007,
+    amp: 0.112,
+    mode: 'bamboo',
+  },
+  'ice-crackle': {
+    rootPad: [55, 62], // G3 + D4
+    chord: [67, 71, 74, 78, 81, 86, 91], // Gmaj9
+    spreadMax: 0.064,
+    partialMult: 2.0,
+    attack: 0.005,
+    amp: 0.112,
+    mode: 'ice',
+  },
+  'jade-chime': {
+    rootPad: [50, 57], // D3 + A3
+    chord: [62, 69, 74, 78, 81, 86, 90], // D Gong pentatonic extended
+    spreadMax: 0.082,
+    partialMult: 2.752,
+    attack: 0.010,
+    amp: 0.118,
+    padDurMax: 2.65,
+    mode: 'jade',
+  },
+  'kinetic-crunch': {
+    rootPad: [48, 55], // C3 + G3
+    chord: [60, 64, 67, 71, 74, 79], // Warm Cmaj9
+    spreadMax: 0.074,
+    partialMult: 2.0,
+    attack: 0.016,
+    amp: 0.098,
+    mode: 'kinetic',
+  },
+  'porcelain-rain': {
+    rootPad: [52, 59], // E3 + B3
+    chord: [64, 67, 71, 74, 79, 83, 88], // Em9 / Cmaj9 glow
+    spreadMax: 0.070,
+    partialMult: 2.96,
+    attack: 0.006,
+    amp: 0.112,
+    mode: 'porcelain',
+  },
+  'candy-musicbox': {
+    rootPad: [50, 57], // D3 + A3 walnut box
+    chord: [69, 73, 74, 78, 81, 85, 90], // Dmaj9 Swiss steel comb
+    spreadMax: 0.078,
+    partialMult: 2.98,
+    attack: 0.004,
+    amp: 0.110,
+    mode: 'musicbox',
+  },
+  crystal: {
+    rootPad: [48, 55], // C3 + G3
+    chord: [60, 67, 71, 74, 76, 81, 86], // Cmaj9 / Fmaj9 feel
+    spreadMax: 0.068,
+    partialMult: 2.756,
+    attack: 0.006,
+    amp: 0.112,
+    mode: 'crystal',
+  },
+  mahjong: {
+    rootPad: [48, 55], // C3 + G3
+    chord: [60, 64, 67, 72, 74, 79], // Creamy C6/9
+    spreadMax: 0.066,
+    partialMult: 2.0,
+    attack: 0.007,
+    amp: 0.096,
+    mode: 'mahjong',
+  },
+  bubble: {
+    rootPad: [53, 60], // F3 + C4
+    chord: [65, 72, 74, 78, 81, 84, 88], // Sparkling Lydian
+    spreadMax: 0.060,
+    partialMult: 2.0,
+    attack: 0.006,
+    amp: 0.106,
+    mode: 'bubble',
+  },
+  musical: {
+    rootPad: [48, 55], // C3 + G3
+    chord: [60, 64, 67, 72, 74, 76, 84], // Clean classic Cmaj9
+    spreadMax: 0.062,
+    partialMult: 3.98,
+    attack: 0.006,
+    amp: 0.104,
+    mode: 'musical',
+  },
+};
+
+function triggerOutroTurn(
+  ctx: BaseAudioContext,
+  target: AudioNode,
+  t0: number,
+  ev: SoundEvent,
+  style: SoundStyle,
+): void {
+  if (style === 'mute') return;
+  const dur = Math.max(0.24, ev.cutInterval);
+  const isBoardTurn = (ev.turnMode ?? 'board-turn') === 'board-turn';
+
+  // Stage 2: Smooth 90-degree board-turn wood glide OR graceful wrist-turn knife retreat
+  if (isBoardTurn) {
+    scheduleNoiseBurstPan(ctx, target, t0, 340, 2.4, dur * 0.62, 0.11, 13, -0.22, 'bandpass', 1080, dur * 0.24);
+    scheduleNoiseBurstPan(ctx, target, t0 + dur * 0.44, 920, 2.8, dur * 0.56, 0.08, 29, 0.18, 'bandpass', 460, 0.06);
+  } else {
+    scheduleNoiseBurstPan(ctx, target, t0, 580, 2.6, dur, 0.095, 17, 0.16, 'bandpass', 1480, dur * 0.32);
+    scheduleNoiseBurstPan(ctx, target, t0 + dur * 0.45, 1400, 2.8, dur * 0.55, 0.065, 23, -0.08, 'bandpass', 640, 0.05);
+  }
+
+  // Soft suspended lead-in breath bridging the turn straight into the upright reveal chord
+  if (style !== 'crispy-asmr') {
+    const spec = FINALE_SPECS[style];
+    const leadMidi = spec.chord[0] - 2;
+    const leadStart = t0 + dur * 0.38;
+    const leadDur = Math.max(0.26, dur * 0.72);
+    scheduleTonePan(
+      ctx,
+      target,
+      leadStart,
+      midiToHz(leadMidi),
+      midiToHz(spec.chord[0]),
+      leadDur,
+      0.052,
+      0,
+      'sine',
+      leadDur * 0.42,
+    );
+  }
+}
+
 function triggerFinaleChord(
   ctx: BaseAudioContext,
   target: AudioNode,
   t0: number,
+  ev: SoundEvent,
   style: SoundStyle,
 ): void {
-  if (style === 'crispy-asmr' || style === 'mute') return;
+  if (style === 'mute') return;
+  const availTail = Math.max(0.85, ev.tailDuration ?? 2.1);
 
-  const chords: Record<Exclude<SoundStyle, 'crispy-asmr' | 'mute'>, number[]> = {
-    bamboo: [74, 81, 86, 91, 93],
-    'jelly-mochi': [65, 72, 76, 79, 81, 86],
-    'ice-crackle': [71, 74, 78, 81, 86, 91],
-    'jade-chime': [62, 69, 74, 78, 81, 86],
-    'kinetic-crunch': [60, 67, 72, 74],
-    'porcelain-rain': [64, 71, 74, 79, 83, 88],
-    'candy-musicbox': [69, 73, 76, 81, 86, 90],
-    crystal: [72, 79, 83, 86, 91],
-    mahjong: [72, 79, 84],
-    bubble: [72, 76, 78, 83, 88],
-    musical: [72, 79, 86, 88],
-  };
+  // Realistic ASMR ending (no synthetic musical chord): warm oak board settle + crisp flake + acoustic low body
+  if (style === 'crispy-asmr') {
+    scheduleTonePan(ctx, target, t0, 138, 68, 0.28, 0.34, 0, 'triangle', 0.008);
+    scheduleNoiseBurstPan(ctx, target, t0 + 0.01, 1650, 3.2, 0.085, 0.16, 41, 0.08, 'bandpass', 920, 0.004);
+    scheduleNoiseBurstPan(ctx, target, t0 + 0.06, 3100, 2.9, 0.055, 0.075, 53, -0.08, 'bandpass', 1800, 0.005);
+    scheduleTonePan(ctx, target, t0 + 0.04, 96, 84, Math.min(1.4, availTail * 0.72), 0.105, 0, 'sine', 0.06);
+    return;
+  }
 
-  const notes = chords[style];
-  notes.forEach((midi, idx) => {
-    const start = t0 + idx * 0.038;
-    const dur = style === 'jade-chime' ? 1.52 - idx * 0.06 : 1.18 - idx * 0.07;
-    const amp = style === 'mahjong' || style === 'kinetic-crunch' ? 0.068 : 0.105;
-    const atk = style === 'jelly-mochi' ? 0.012 : 0.007;
-    scheduleTone(ctx, target, start, midiToHz(midi), midiToHz(midi), dur, amp, 'sine', atk);
-    if (style === 'candy-musicbox' || style === 'ice-crackle') {
-      scheduleTone(ctx, target, start, midiToHz(midi) * 2.0, midiToHz(midi) * 2.0, dur * 0.45, amp * 0.30, 'sine', 0.004);
+  const spec = FINALE_SPECS[style];
+  const baseAmp = spec.amp ?? 0.11;
+  const atk = spec.attack ?? 0.008;
+
+  // Layer A: Warm Sub-Root + Fifth Foundation Pad
+  const padMax = spec.padDurMax ?? 2.4;
+  spec.rootPad.forEach((midi, idx) => {
+    const padDur = Math.min(availTail * 0.96, padMax);
+    const padPan = idx === 0 ? -0.14 : 0.14;
+    scheduleTonePan(
+      ctx,
+      target,
+      t0 + idx * 0.03,
+      midiToHz(midi),
+      midiToHz(midi),
+      padDur,
+      idx === 0 ? 0.125 : 0.082,
+      padPan,
+      'sine',
+      0.08,
+    );
+  });
+
+  // Pack-specific pre/onset tactile signature right as the upright picture locks in
+  if (spec.mode === 'mahjong') {
+    scheduleTonePan(ctx, target, t0, 285, 118, 0.065, 0.24, 0, 'triangle', 0.0008);
+    scheduleNoiseBurstPan(ctx, target, t0, 3600, 3.0, 0.013, 0.18, 31, 0, 'bandpass', 2800, 0.0006);
+  } else if (spec.mode === 'jelly') {
+    scheduleTonePan(ctx, target, t0, 175, 220, 0.20, 0.155, 0, 'sine', 0.008);
+  } else if (spec.mode === 'kinetic') {
+    // Gentle cascading sand-grain settle whisper across the stereo field
+    [0, 0.06, 0.14, 0.24].forEach((off, gi) => {
+      const sPan = (gi % 2 === 0 ? -1 : 1) * (0.12 + gi * 0.10);
+      scheduleNoiseBurstPan(ctx, target, t0 + off, 2300 - gi * 220, 2.5, 0.09, 0.08 - gi * 0.012, 61 + gi * 7, sPan, 'bandpass', 1200, 0.02);
+    });
+  } else if (spec.mode === 'bubble') {
+    // Playful trio of ascending mini-bubble pops opening into the Lydian chord
+    [0, 0.065, 0.14].forEach((off, bi) => {
+      const bf = 420 + bi * 145;
+      scheduleTonePan(ctx, target, t0 + off, bf, bf * 1.95, 0.055, 0.11 - bi * 0.015, (bi - 1) * 0.26, 'sine', 0.001);
+    });
+  } else if (spec.mode === 'porcelain') {
+    // Decelerating clear raindrop chirps trailing behind the porcelain glow
+    [0.02, 0.18, 0.42].forEach((off, ri) => {
+      if (off + 0.3 < availTail) {
+        const rf = midiToHz(spec.chord[Math.min(spec.chord.length - 1, 3 + ri)]);
+        scheduleTonePan(ctx, target, t0 + off, rf * 0.72, rf * 1.03, 0.045, 0.085 - ri * 0.018, (ri % 2 === 0 ? -0.32 : 0.32), 'sine', 0.001);
+      }
+    });
+  }
+
+  // Layer B: Wide Stereo Fan Shimmer Arpeggio (with gentle ritardando on candy-musicbox)
+  const nNotes = spec.chord.length;
+  const spread = Math.min(spec.spreadMax, (availTail * 0.28) / Math.max(1, nNotes));
+  let noteCursor = 0;
+
+  spec.chord.forEach((midi, idx) => {
+    const step =
+      spec.mode === 'musicbox'
+        ? spread * (0.82 + (idx / Math.max(1, nNotes - 1)) * 0.55)
+        : spread;
+    const tNote = t0 + noteCursor;
+    noteCursor += step;
+
+    const remain = Math.max(0.55, availTail - (tNote - t0));
+    const panSign = idx === 0 ? 0 : idx % 2 === 1 ? -1 : 1;
+    const panAmt = panSign * (0.14 + (idx / nNotes) * 0.52);
+    const hz = midiToHz(midi);
+
+    scheduleTonePan(ctx, target, tNote, hz, hz * 0.999, remain, baseAmp, panAmt, 'sine', atk);
+
+    if (spec.mode === 'musicbox') {
+      scheduleNoiseBurstPan(ctx, target, tNote, 4600, 4.4, 0.009, 0.075, 71 + idx * 5, panAmt, 'bandpass', 3600, 0.0005);
+    }
+
+    // Layer C: Signature upper harmonic shimmer / crystal micro-glint
+    if (idx >= 2 && spec.partialMult) {
+      const pDur = remain * (spec.mode === 'jade' ? 0.60 : 0.50);
+      const pAmp = spec.mode === 'musical' ? 0.026 : 0.036;
+      scheduleTonePan(ctx, target, tNote + 0.005, hz * spec.partialMult, hz * spec.partialMult, pDur, pAmp, -panAmt * 0.8, 'sine', 0.01);
+    }
+
+    if (spec.mode === 'ice' && idx % 2 === 1) {
+      scheduleNoiseBurstPan(ctx, target, tNote, 6800 + idx * 420, 5.0, 0.015, 0.072, 83 + idx * 3, panAmt, 'bandpass', 5200, 0.001);
     }
   });
 }
@@ -865,54 +1255,109 @@ function createMasterBus(ctx: BaseAudioContext, style: SoundStyle, outputGainVal
   convolver.connect(wetGain);
   wetGain.connect(warmthShelf);
 
-  return { inputBus, master, wetGain };
+  // Dedicated velvety shimmer reverb bus strictly for the 4-stage cinematic outro
+  const finaleBus = ctx.createGain();
+  finaleBus.connect(warmthShelf);
+
+  const shimmerGain = ctx.createGain();
+  const shimmerAmt =
+    style === 'musical' ? 0.14 : style === 'crispy-asmr' ? 0.18 : 0.40;
+  shimmerGain.gain.setValueAtTime(shimmerAmt, 0);
+  const shimmerConvolver = ctx.createConvolver();
+  shimmerConvolver.buffer = getFinaleShimmerImpulse(ctx);
+  finaleBus.connect(shimmerConvolver);
+  shimmerConvolver.connect(shimmerGain);
+  shimmerGain.connect(warmthShelf);
+
+  return {
+    inputBus,
+    finaleBus,
+    warmthShelf,
+    convolver,
+    shimmerConvolver,
+    master,
+    wetGain,
+    shimmerGain,
+  };
 }
 
 /**
  * Renders the full stereo AudioBuffer offline across `schedule.duration` with sample-accurate
- * timing and studio tabletop early reflections for MP4 AAC muxing.
+ * timing, studio tabletop early reflections, 4-stage cinematic finale shimmer, and a clean
+ * 120ms raised-cosine tail fade-out for MP4 AAC muxing (zero abrupt cutoff / click).
  */
 export async function renderOfflineAudioTrack(
   schedule: TimelineSchedule,
   style: SoundStyle,
   sampleRate = 48000,
+  turnMode: TurnMode = 'board-turn',
 ): Promise<AudioBuffer | null> {
   if (style === 'mute') return null;
 
   const totalSamples = Math.ceil(schedule.duration * sampleRate);
   const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
-  const { inputBus } = createMasterBus(offline, style, 1.2);
+  const { inputBus, finaleBus } = createMasterBus(offline, style, 1.2);
 
-  const events = buildSoundEvents(schedule);
+  const events = buildSoundEvents(schedule, turnMode);
   for (const ev of events) {
     if (ev.time < schedule.duration) {
-      triggerSoundEvent(offline, inputBus, ev, ev.time, style);
+      triggerSoundEvent(offline, inputBus, ev, ev.time, style, finaleBus);
     }
   }
 
-  return offline.startRendering();
+  const buffer = await offline.startRendering();
+
+  // Stage 4: Smooth 120ms raised-cosine fade-out guarantees exact zero ending (zero truncation pop)
+  const fadeSamples = Math.min(buffer.length, Math.round(sampleRate * 0.12));
+  if (fadeSamples > 0) {
+    const startIdx = buffer.length - fadeSamples;
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let k = 0; k < fadeSamples; k++) {
+        const w = 0.5 * (1 + Math.cos((Math.PI * k) / fadeSamples));
+        data[startIdx + k] *= w;
+      }
+      data[buffer.length - 1] = 0;
+    }
+  }
+
+  return buffer;
 }
 
 /**
- * Sub-millisecond lookahead audio scheduler for real-time preview + instant panel audition.
+ * Sub-millisecond lookahead audio scheduler for real-time preview + isolated panel audition.
  */
 export class LiveAudioController {
   private ctx: AudioContext | null = null;
   private inputBus: GainNode | null = null;
+  private finaleBus: GainNode | null = null;
+  private warmthShelf: BiquadFilterNode | null = null;
   private timelineGain: GainNode | null = null;
-  private masterGain: GainNode | null = null;
+  private timelineFinaleGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
+  private shimmerGain: GainNode | null = null;
   private auditionGain: GainNode | null = null;
+  private auditionTimer: number | null = null;
 
+  private schedule: TimelineSchedule | null = null;
+  private turnMode: TurnMode = 'board-turn';
   private events: SoundEvent[] = [];
-  private style: SoundStyle = 'bamboo';
-  private volume = 0.85;
+  private style: SoundStyle = 'jelly-mochi';
   private previewMuted = true;
+  private isAuditioning = false;
   private lastScheduledTimelineTime = -1;
   private nextEventCursor = 0;
 
   private getTimelineGainValue(): number {
-    return this.previewMuted || this.style === 'mute' ? 0 : 1;
+    return this.previewMuted || this.style === 'mute' || this.isAuditioning ? 0 : 1;
+  }
+
+  private applyTimelineGain(now?: number): void {
+    if (!this.ctx || !this.timelineGain || !this.timelineFinaleGain) return;
+    const t = now ?? this.ctx.currentTime;
+    const g = this.getTimelineGainValue();
+    this.timelineGain.gain.setTargetAtTime(g, t, 0.015);
+    this.timelineFinaleGain.gain.setTargetAtTime(g, t, 0.015);
   }
 
   private ensureRunning(): boolean {
@@ -923,15 +1368,22 @@ export class LiveAudioController {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return false;
       this.ctx = new AudioCtx();
-      const bus = createMasterBus(this.ctx, this.style, this.volume * 1.12);
+      const bus = createMasterBus(this.ctx, this.style, 0.85 * 1.12);
       this.inputBus = bus.inputBus;
-      this.masterGain = bus.master;
+      this.finaleBus = bus.finaleBus;
+      this.warmthShelf = bus.warmthShelf;
       this.wetGain = bus.wetGain;
+      this.shimmerGain = bus.shimmerGain;
 
       const tGain = this.ctx.createGain();
       tGain.gain.setValueAtTime(this.getTimelineGainValue(), this.ctx.currentTime);
       tGain.connect(this.inputBus);
       this.timelineGain = tGain;
+
+      const tfGain = this.ctx.createGain();
+      tfGain.gain.setValueAtTime(this.getTimelineGainValue(), this.ctx.currentTime);
+      tfGain.connect(this.finaleBus);
+      this.timelineFinaleGain = tfGain;
     }
 
     if (this.ctx.state === 'suspended') {
@@ -941,16 +1393,30 @@ export class LiveAudioController {
   }
 
   setSchedule(schedule: TimelineSchedule): void {
-    this.events = buildSoundEvents(schedule);
+    this.schedule = schedule;
+    this.events = buildSoundEvents(schedule, this.turnMode);
     this.reset(0);
+  }
+
+  setTurnMode(mode: TurnMode): void {
+    if (this.turnMode === mode) return;
+    this.turnMode = mode;
+    if (this.schedule) {
+      const cur = Math.max(0, this.lastScheduledTimelineTime);
+      this.events = buildSoundEvents(this.schedule, this.turnMode);
+      this.reset(cur);
+    }
   }
 
   setStyle(style: SoundStyle): void {
     this.style = style;
-    if (this.timelineGain && this.wetGain && this.ctx) {
+    if (this.wetGain && this.shimmerGain && this.ctx) {
       const now = this.ctx.currentTime;
-      this.timelineGain.gain.setTargetAtTime(this.getTimelineGainValue(), now, 0.015);
+      this.applyTimelineGain(now);
       this.wetGain.gain.setTargetAtTime(style === 'musical' ? 0 : 0.19, now, 0.02);
+      const shimmerAmt =
+        style === 'musical' ? 0.14 : style === 'crispy-asmr' ? 0.18 : 0.40;
+      this.shimmerGain.gain.setTargetAtTime(shimmerAmt, now, 0.02);
     }
   }
 
@@ -962,92 +1428,164 @@ export class LiveAudioController {
         this.reset(currentTimelineTime);
       }
     }
-    if (this.timelineGain && this.ctx) {
-      this.timelineGain.gain.setTargetAtTime(
-        this.getTimelineGainValue(),
-        this.ctx.currentTime,
-        0.015,
-      );
-    }
+    this.applyTimelineGain();
   }
 
-  setVolume(vol: number): void {
-    this.volume = Math.max(0, Math.min(1, vol));
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.volume * 1.12, this.ctx.currentTime, 0.015);
+  stopAudition(): void {
+    if (this.auditionTimer !== null) {
+      window.clearTimeout(this.auditionTimer);
+      this.auditionTimer = null;
     }
-  }
-
-  /**
-   * Plays a crisp 2.4-second showcase snippet (heavy chop -> whoosh -> 4-beat -> rapid crescendo -> finale)
-   * so users can audition any sound pack right from the sidebar dropdown even while preview is muted or paused.
-   */
-  audition(style: SoundStyle): void {
-    if (style === 'mute') return;
-    this.ensureRunning();
-    if (!this.ctx || !this.inputBus || !this.wetGain) return;
-
-    const now = this.ctx.currentTime;
-    // Smoothly silence any previous audition without clicking
-    if (this.auditionGain) {
+    if (this.auditionGain && this.ctx) {
       const prev = this.auditionGain;
+      this.auditionGain = null;
+      const now = this.ctx.currentTime;
       prev.gain.cancelScheduledValues(now);
       prev.gain.setValueAtTime(prev.gain.value, now);
-      prev.gain.linearRampToValueAtTime(0.0001, now + 0.02);
-      setTimeout(() => {
+      prev.gain.linearRampToValueAtTime(0.0001, now + 0.025);
+      window.setTimeout(() => {
         try {
           prev.disconnect();
         } catch {
           // ignore already disconnected
         }
-      }, 40);
+      }, 50);
     }
+    if (this.isAuditioning) {
+      this.isAuditioning = false;
+      this.applyTimelineGain();
+    }
+  }
 
-    this.wetGain.gain.setTargetAtTime(style === 'musical' ? 0 : 0.19, now, 0.01);
+  /**
+   * Plays an isolated ~3.6-second showcase snippet (heavy chop -> whoosh -> 4-beat -> rapid crescendo
+   * -> final cut -> outro turn -> harmonic bloom finale) using its own dry/wet send so it NEVER
+   * alters the active timeline reverb or overlaps live preview playback. Returns duration in ms.
+   */
+  audition(style: SoundStyle): number {
+    if (style === 'mute') return 0;
+    this.ensureRunning();
+    if (!this.ctx || !this.warmthShelf) return 0;
 
-    const bus = this.ctx.createGain();
-    bus.gain.setValueAtTime(1.0, now);
-    bus.connect(this.inputBus);
-    this.auditionGain = bus;
+    this.stopAudition();
+    this.isAuditioning = true;
+    const now = this.ctx.currentTime;
+    this.applyTimelineGain(now);
 
-    const t0 = now + 0.02;
+    // Completely isolated audition dry/wet/shimmer bus (never touches shared this.wetGain / shimmerGain!)
+    const audMaster = this.ctx.createGain();
+    audMaster.gain.setValueAtTime(1.0, now);
+
+    const audDry = this.ctx.createGain();
+    audDry.gain.setValueAtTime(1.0, now);
+    audDry.connect(this.warmthShelf);
+
+    const audConv = this.ctx.createConvolver();
+    audConv.buffer = getTabletopImpulse(this.ctx);
+    const audWet = this.ctx.createGain();
+    audWet.gain.setValueAtTime(style === 'musical' ? 0 : 0.19, now);
+    audConv.connect(audWet);
+    audWet.connect(this.warmthShelf);
+
+    audMaster.connect(audDry);
+    audMaster.connect(audConv);
+
+    const audFinale = this.ctx.createGain();
+    audFinale.gain.setValueAtTime(1.0, now);
+    audFinale.connect(audDry);
+    const audShimmerConv = this.ctx.createConvolver();
+    audShimmerConv.buffer = getFinaleShimmerImpulse(this.ctx);
+    const audShimmer = this.ctx.createGain();
+    audShimmer.gain.setValueAtTime(
+      style === 'musical' ? 0.14 : style === 'crispy-asmr' ? 0.18 : 0.40,
+      now,
+    );
+    audShimmerConv.connect(audShimmer);
+    audShimmer.connect(this.warmthShelf);
+    audFinale.connect(audShimmerConv);
+
+    this.auditionGain = audMaster;
+
+    const t0 = now + 0.025;
+    const sweepStart = 1.18;
+    const sweepStep = 0.052;
+    const sweepCount = 16;
+    const lastCutTime = sweepStart + (sweepCount - 1) * sweepStep;
+    const turnTime = lastCutTime + 0.05;
+    const bloomTime = turnTime + 0.46;
+    const tailDuration = 1.35;
+    const totalSec = bloomTime + tailDuration + 0.12;
+
     const demoEvents: SoundEvent[] = [
-      { type: 'strike', time: 0.0, passIndex: 0, round: 1, axis: 'vertical', cutIndex: 0, numCuts: 1, cutInterval: 0.45, pan: 0, accent: 1, globalProgress: 0.06 },
-      { type: 'whoosh', time: 0.34, passIndex: 0, round: 1, axis: 'vertical', cutIndex: 0, numCuts: 1, cutInterval: 0.25, pan: 0.2, accent: 0.8, globalProgress: 0.12 },
+      { type: 'strike', time: 0.0, passIndex: 0, round: 1, axis: 'vertical', cutIndex: 0, numCuts: 1, cutInterval: 0.42, pan: 0, accent: 1, globalProgress: 0.06 },
+      { type: 'whoosh', time: 0.30, passIndex: 0, round: 1, axis: 'vertical', cutIndex: 0, numCuts: 1, cutInterval: 0.22, pan: 0.2, accent: 0.8, globalProgress: 0.12 },
       // 4 rhythmic cuts
       ...[0, 1, 2, 3].map((i): SoundEvent => ({
         type: 'strike',
-        time: 0.54 + i * 0.17,
+        time: 0.50 + i * 0.16,
         passIndex: 4,
         round: 3,
         axis: 'vertical',
         cutIndex: i,
         numCuts: 4,
-        cutInterval: 0.17,
+        cutInterval: 0.16,
         pan: (i / 3 - 0.5) * 0.85,
         accent: i === 0 ? 1 : i === 2 ? 0.85 : 0.72,
         globalProgress: 0.25 + i * 0.05,
       })),
-      // 16-cut crisp crescendo sweep
-      ...Array.from({ length: 16 }, (_, i): SoundEvent => ({
-        type: 'strike',
-        time: 1.32 + i * 0.056,
-        passIndex: 10,
-        round: 6,
-        axis: 'horizontal',
-        cutIndex: i,
-        numCuts: 16,
-        cutInterval: 0.056,
-        pan: (i / 15 - 0.5) * 1.0,
-        accent: i === 0 || i === 15 ? 1 : i % 4 === 0 ? 0.95 : i % 2 === 0 ? 0.76 : 0.64,
-        globalProgress: 0.55 + (i / 15) * 0.45,
-      })),
-      { type: 'finale', time: 1.32 + 16 * 0.056 + 0.04, passIndex: 11, round: 6, axis: 'horizontal', cutIndex: 0, numCuts: 1, cutInterval: 1, pan: 0, accent: 1, globalProgress: 1 },
+      // 16-cut crisp crescendo sweep finishing with Stage 1 final cut landing
+      ...Array.from({ length: sweepCount }, (_, i): SoundEvent => {
+        const isFinal = i === sweepCount - 1;
+        return {
+          type: 'strike',
+          time: sweepStart + i * sweepStep,
+          passIndex: 10,
+          round: 6,
+          axis: 'horizontal',
+          cutIndex: i,
+          numCuts: sweepCount,
+          cutInterval: sweepStep,
+          pan: isFinal ? 0 : (0.5 - i / (sweepCount - 1)) * 1.0,
+          accent: isFinal ? 1.15 : i === 0 ? 1 : i % 4 === 0 ? 0.95 : i % 2 === 0 ? 0.76 : 0.64,
+          globalProgress: 0.55 + (i / (sweepCount - 1)) * 0.45,
+          isFinalCut: isFinal,
+          turnMode: 'board-turn',
+        };
+      }),
+      { type: 'outro-turn', time: turnTime, passIndex: 10, round: 6, axis: 'horizontal', cutIndex: 0, numCuts: 1, cutInterval: 0.46, pan: 0, accent: 1, globalProgress: 1, turnMode: 'board-turn' },
+      { type: 'finale', time: bloomTime, passIndex: 11, round: 6, axis: 'horizontal', cutIndex: 0, numCuts: 1, cutInterval: tailDuration, pan: 0, accent: 1, globalProgress: 1, tailDuration, turnMode: 'board-turn' },
     ];
 
     for (const ev of demoEvents) {
-      triggerSoundEvent(this.ctx, bus, ev, t0 + ev.time, style);
+      triggerSoundEvent(this.ctx, audMaster, ev, t0 + ev.time, style, audFinale);
     }
+
+    // Smoothly fade out audition gain over the final 100ms and restore live timeline
+    audMaster.gain.setValueAtTime(1.0, t0 + totalSec - 0.12);
+    audMaster.gain.linearRampToValueAtTime(0.0001, t0 + totalSec);
+
+    const durationMs = Math.round(totalSec * 1000);
+    this.auditionTimer = window.setTimeout(() => {
+      this.auditionTimer = null;
+      this.isAuditioning = false;
+      this.applyTimelineGain();
+      try {
+        audMaster.disconnect();
+        audFinale.disconnect();
+        audDry.disconnect();
+        audConv.disconnect();
+        audWet.disconnect();
+        audShimmerConv.disconnect();
+        audShimmer.disconnect();
+      } catch {
+        // ignore already disconnected
+      }
+      if (this.auditionGain === audMaster) {
+        this.auditionGain = null;
+      }
+    }, durationMs + 40);
+
+    return durationMs;
   }
 
   reset(timelineTime: number): void {
@@ -1060,7 +1598,16 @@ export class LiveAudioController {
   }
 
   update(currentTimelineTime: number): void {
-    if (this.previewMuted || this.style === 'mute' || !this.ctx || !this.timelineGain) return;
+    if (
+      this.previewMuted ||
+      this.isAuditioning ||
+      this.style === 'mute' ||
+      !this.ctx ||
+      !this.timelineGain ||
+      !this.timelineFinaleGain
+    ) {
+      return;
+    }
     if (this.ctx.state !== 'running') return;
 
     if (
@@ -1080,7 +1627,14 @@ export class LiveAudioController {
 
       if (ev.time > this.lastScheduledTimelineTime) {
         const delta = Math.max(0, ev.time - currentTimelineTime);
-        triggerSoundEvent(this.ctx, this.timelineGain, ev, nowAudio + delta, this.style);
+        triggerSoundEvent(
+          this.ctx,
+          this.timelineGain,
+          ev,
+          nowAudio + delta,
+          this.style,
+          this.timelineFinaleGain,
+        );
       }
       this.nextEventCursor++;
     }
@@ -1089,14 +1643,17 @@ export class LiveAudioController {
   }
 
   dispose(): void {
+    this.stopAudition();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
       this.inputBus = null;
+      this.finaleBus = null;
+      this.warmthShelf = null;
       this.timelineGain = null;
-      this.masterGain = null;
+      this.timelineFinaleGain = null;
       this.wetGain = null;
-      this.auditionGain = null;
+      this.shimmerGain = null;
     }
   }
 }

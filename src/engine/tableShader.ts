@@ -23,12 +23,37 @@ uniform vec4 uTablePbrParams; // (shininess, specStrength, reliefStrength, expos
 uniform vec2 uSlabHalfSize;
 uniform float uSlabHeight;
 uniform vec2 uBoardRotCS;
+uniform sampler2D uTexBefore;
 uniform sampler2D uTexAfter;
+uniform vec2 uGridBefore;
+uniform float uAxis;
+uniform float uSweepDir;
+uniform float uZipDir;
+uniform float uTime;
+uniform float uFirstCutTime;
+uniform float uCutInterval;
+uniform float uSplitDuration;
+uniform float uSliceZipDelay;
+uniform float uPassActive;
 uniform float uMaterialStyle;
 
 varying vec3 vWorldPos;
 
 ${KNIFE_SHADOW_GLSL}
+
+float computeTableSplitT(vec2 uv) {
+  if (uPassActive < 0.5) return 1.0;
+  float axisCoord = uAxis < 0.5 ? uv.x : uv.y;
+  float rawAlong = uAxis < 0.5 ? uv.y : uv.x;
+  float alongCut = uZipDir >= 0.0 ? rawAlong : (1.0 - rawAlong);
+  float countBefore = uAxis < 0.5 ? uGridBefore.x : uGridBefore.y;
+  float rawIdx = clamp(floor(axisCoord * countBefore), 0.0, countBefore - 1.0);
+  float idx = uSweepDir >= 0.0 ? rawIdx : (countBefore - 1.0 - rawIdx);
+  float tCut = uFirstCutTime + idx * uCutInterval + alongCut * uSliceZipDelay;
+  float raw = clamp((uTime - tCut) / max(0.001, uSplitDuration), 0.0, 1.0);
+  float omr = 1.0 - raw;
+  return 1.0 - omr * omr * omr;
+}
 
 vec3 srgbToLinear(vec3 c) {
   return pow(max(c, vec3(0.0)), vec3(2.2));
@@ -169,7 +194,17 @@ void main() {
     bool isJade  = (uMaterialStyle > 6.5 && uMaterialStyle < 7.5);
     if (isJelly || isCandy || isJade) {
       vec2 edgeUv = clamp(localShadowP / (2.0 * uSlabHalfSize) + 0.5, 0.003, 0.997);
-      vec3 edgeCol = srgbToLinear(texture2D(uTexAfter, edgeUv).rgb);
+      float splitT = computeTableSplitT(edgeUv);
+      vec3 edgeCol;
+      if (splitT <= 0.0001) {
+        edgeCol = srgbToLinear(texture2D(uTexBefore, edgeUv).rgb);
+      } else if (splitT >= 0.9999) {
+        edgeCol = srgbToLinear(texture2D(uTexAfter, edgeUv).rgb);
+      } else {
+        vec3 colB = srgbToLinear(texture2D(uTexBefore, edgeUv).rgb);
+        vec3 colA = srgbToLinear(texture2D(uTexAfter, edgeUv).rgb);
+        edgeCol = mix(colB, colA, smoothstep(0.0, 1.0, splitT));
+      }
       float causticRim = shadowCov * smoothstep(-0.02, 0.12, sdBase) * (1.0 - smoothstep(0.08, 0.30, sdBase));
       if (isJelly) {
         vec3 jellyTint = mix(vec3(0.46), pow(max(edgeCol, vec3(0.01)), vec3(0.64)) * 1.44, 0.86);
@@ -227,7 +262,18 @@ export interface TableUniforms {
   uTablePbrParams: THREE.IUniform<THREE.Vector4>;
   uSlabHalfSize: THREE.IUniform<THREE.Vector2>;
   uSlabHeight: THREE.IUniform<number>;
+  uTexBefore: THREE.IUniform<THREE.Texture>;
   uTexAfter: THREE.IUniform<THREE.Texture>;
+  uGridBefore: THREE.IUniform<THREE.Vector2>;
+  uAxis: THREE.IUniform<number>;
+  uSweepDir: THREE.IUniform<number>;
+  uZipDir: THREE.IUniform<number>;
+  uTime: THREE.IUniform<number>;
+  uFirstCutTime: THREE.IUniform<number>;
+  uCutInterval: THREE.IUniform<number>;
+  uSplitDuration: THREE.IUniform<number>;
+  uSliceZipDelay: THREE.IUniform<number>;
+  uPassActive: THREE.IUniform<number>;
   uMaterialStyle: THREE.IUniform<number>;
 }
 
@@ -266,7 +312,18 @@ export function createTableMaterial(
     uTablePbrParams: { value: new THREE.Vector4(34.0, 0.16, 0.58, 1.0) },
     uSlabHalfSize: { value: new THREE.Vector2(SLAB_HALF, SLAB_HALF) },
     uSlabHeight: { value: SLAB_HEIGHT },
+    uTexBefore: sharedSlab.uTexBefore,
     uTexAfter: sharedSlab.uTexAfter,
+    uGridBefore: sharedSlab.uGridBefore,
+    uAxis: sharedSlab.uAxis,
+    uSweepDir: sharedSlab.uSweepDir,
+    uZipDir: sharedSlab.uZipDir,
+    uTime: sharedSlab.uTime,
+    uFirstCutTime: sharedSlab.uFirstCutTime,
+    uCutInterval: sharedSlab.uCutInterval,
+    uSplitDuration: sharedSlab.uSplitDuration,
+    uSliceZipDelay: sharedSlab.uSliceZipDelay,
+    uPassActive: sharedSlab.uPassActive,
     uMaterialStyle: { value: initialMaterialIndex },
   };
 

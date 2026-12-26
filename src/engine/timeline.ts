@@ -15,7 +15,6 @@ import {
 export const SLAB_SIZE = 4.0;
 export const SLAB_HALF = SLAB_SIZE / 2;
 export const SLAB_HEIGHT = 0.26;
-export const FIXED_VIDEO_DURATION = DEFAULT_VIDEO_DURATION;
 
 export interface MotionPresetMeta {
   id: KnifeMotionStyle;
@@ -447,7 +446,7 @@ interface KnifeLocalPose {
 }
 
 /**
- * Evaluates authentic real-human biomechanics for all 5 cutting schools, enhanced with
+ * Evaluates authentic real-human biomechanics for all 6 cutting schools, enhanced with
  * opening aiming micro-settle, material-linked sticky release, bidirectional sweep,
  * index-finger pressure curves, and board-turn ergonomic coordinates.
  */

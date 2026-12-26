@@ -204,12 +204,12 @@ export class SliceSceneRenderer {
   private activeHandShadowTex: THREE.Texture | null = null;
   private activeLeftHandColorTex: THREE.Texture | null = null;
   private activeLeftHandShadowTex: THREE.Texture | null = null;
-  private handStyle: HandStyle = 'bare-chef';
+  private handStyle: HandStyle = 'glove-chef';
   private handLoadVersion = 0;
   private pendingHandPromise: Promise<void> | null = null;
 
-  private materialStyle: MaterialStyle = 'chocolate';
-  private materialIndex = 0;
+  private materialStyle: MaterialStyle = 'jelly';
+  private materialIndex = 1;
   private activeMatDetailTex: THREE.Texture | null = null;
   private matLoadVersion = 0;
   private pendingMatPromise: Promise<void> | null = null;
@@ -243,10 +243,10 @@ export class SliceSceneRenderer {
   constructor(
     canvas: HTMLCanvasElement | OffscreenCanvas,
     initialPyramid: ImagePyramid,
-    materialStyle: MaterialStyle = 'chocolate',
+    materialStyle: MaterialStyle = 'jelly',
     aspectRatio: AspectRatio = '1:1',
     tableStyle: TableStyle = 'oak-craft',
-    handStyle: HandStyle = 'bare-chef',
+    handStyle: HandStyle = 'glove-chef',
     motionStyle: KnifeMotionStyle = 'draw-slice',
     onAssetReady?: () => void,
     humanizeLevel: HumanizeLevel = 'vivid',
@@ -508,6 +508,12 @@ export class SliceSceneRenderer {
   }
 
   setMaterialStyle(style: MaterialStyle): Promise<void> {
+    if (
+      style === this.materialStyle &&
+      (this.activeMatDetailTex !== null || this.pendingMatPromise !== null)
+    ) {
+      return this.pendingMatPromise ?? Promise.resolve();
+    }
     this.materialStyle = style;
     const nextIdx = getMaterialStyleIndex(style);
     if (nextIdx !== this.materialIndex) {
@@ -569,6 +575,12 @@ export class SliceSceneRenderer {
   }
 
   setHandStyle(style: HandStyle): Promise<void> {
+    if (
+      style === this.handStyle &&
+      (this.activeHandColorTex !== null || this.pendingHandPromise !== null)
+    ) {
+      return this.pendingHandPromise ?? Promise.resolve();
+    }
     this.handStyle = style;
     const version = ++this.handLoadVersion;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -666,6 +678,13 @@ export class SliceSceneRenderer {
   }
 
   setTableStyle(style: TableStyle): Promise<void> {
+    if (
+      style !== 'custom' &&
+      style === this.tableStyle &&
+      (this.activePresetTableTex !== null || this.pendingTablePromise !== null)
+    ) {
+      return this.pendingTablePromise ?? Promise.resolve();
+    }
     this.tableStyle = style;
     const version = ++this.tableLoadVersion;
 

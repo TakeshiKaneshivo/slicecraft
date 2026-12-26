@@ -15,6 +15,7 @@ import type {
   ExportProgress,
   SoundStyle,
   TimelineSchedule,
+  TurnMode,
 } from './types';
 import {
   buildExportFilename,
@@ -348,6 +349,7 @@ export async function exportSliceVideo(params: {
   schedule: TimelineSchedule;
   exportConfig: ExportConfig;
   soundStyle: SoundStyle;
+  turnMode?: TurnMode;
   previewWidth: number;
   previewHeight: number;
   signal: AbortSignal;
@@ -359,11 +361,14 @@ export async function exportSliceVideo(params: {
     schedule,
     exportConfig,
     soundStyle,
+    turnMode,
     previewWidth,
     previewHeight,
     signal,
     onProgress,
   } = params;
+  const resolvedTurnMode: TurnMode =
+    turnMode ?? sceneRenderer.getSceneConfigSnapshot().turnMode;
 
   const { width, height } = getExportDimensions(
     exportConfig.aspectRatio,
@@ -396,7 +401,12 @@ export async function exportSliceVideo(params: {
   // Launch offline stereo audio synthesis immediately in parallel with GPU video rendering!
   const activeAudioConfig = probedVideo && soundStyle !== 'mute' ? audioConfig : null;
   const audioPromise: Promise<AudioBuffer | null> = activeAudioConfig
-    ? renderOfflineAudioTrack(schedule, soundStyle, activeAudioConfig.sampleRate).catch(() => null)
+    ? renderOfflineAudioTrack(
+        schedule,
+        soundStyle,
+        activeAudioConfig.sampleRate,
+        resolvedTurnMode,
+      ).catch(() => null)
     : Promise.resolve(null);
 
   let lastReportedFrame = 0;
@@ -558,7 +568,6 @@ async function exportViaWebCodecs(args: {
   }
 
   const canvas = sceneRenderer.renderer.domElement;
-  const frameDurationUs = Math.round(1_000_000 / fps);
   const keyFrameInterval = fps * 2;
   const highWater = width * height > 1_200_000 ? 6 : 8;
   const fastYield = createFastYield();
@@ -591,9 +600,10 @@ async function exportViaWebCodecs(args: {
       sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
 
       const timestamp = Math.round((i * 1_000_000) / fps);
+      const nextTimestamp = Math.round(((i + 1) * 1_000_000) / fps);
       const frame = new VideoFrame(canvas, {
         timestamp,
-        duration: frameDurationUs,
+        duration: Math.max(1, nextTimestamp - timestamp),
       });
 
       encoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });
@@ -775,6 +785,7 @@ async function exportViaMediaRecorder(args: {
   });
 
   recorder.start();
+  const recordStartWall = performance.now();
   const frameIntervalMs = 1000 / fps;
   let lastReportWall = performance.now();
 
@@ -782,6 +793,13 @@ async function exportViaMediaRecorder(args: {
     if (signal.aborted) {
       recorder.stop();
       await stopped;
+      onProgress({
+        phase: 'cancelled',
+        currentFrame: i,
+        totalFrames,
+        elapsedMs: performance.now() - startWallMs,
+        etaMs: 0,
+      });
       throw new DOMException('Export cancelled', 'AbortError');
     }
 
@@ -808,7 +826,14 @@ async function exportViaMediaRecorder(args: {
       });
     }
 
-    await new Promise((r) => setTimeout(r, Math.max(4, Math.floor(frameIntervalMs * 0.5))));
+    // Pace capture against wall-clock schedule so MediaRecorder timestamps match intended playback speed
+    const targetWall = recordStartWall + (i + 1) * frameIntervalMs;
+    const waitMs = targetWall - performance.now();
+    if (waitMs > 1) {
+      await new Promise((r) => setTimeout(r, Math.min(50, waitMs)));
+    } else if (i % 4 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
   }
 
   recorder.stop();

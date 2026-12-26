@@ -68,6 +68,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       uploadLabel: '上传图片',
       cropTitle: '调整 1:1 裁切区域',
       cropLabel: '裁切',
+      unsupportedFormatError: '仅支持 PNG / JPG / WebP / GIF 图片格式',
+      loadFailedError: '图片读取失败，可能已损坏或浏览器暂不支持该格式（如 HEIC）',
     },
     tableMaterial: {
       title: '桌面与方块材质',
@@ -173,8 +175,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       soundLabel: '落刀音效',
       soundListAriaLabel: '落刀音效列表',
       auditionItemTitle: (label) => `试听 ${label}`,
-      auditionCurrentTitle: '试听当前选中音效',
-      auditionPlaying: '播放中',
+      auditionStopItemTitle: (label) => `停止试听 ${label}`,
+      auditionCurrentTitle: '试听当前选中音效（含完整升华收尾）',
+      auditionStopCurrentTitle: '点击停止试听',
+      auditionPlaying: '停止',
       auditionIdle: '试听',
       hands: {
         'bare-chef': {
@@ -228,13 +232,13 @@ export const MESSAGES: Record<Locale, Messages> = {
       sounds: {
         bamboo: {
           label: '竹韵空灵',
-          tag: '默认 · 治愈',
+          tag: '空灵 · 治愈',
           desc: '清脆竹筒叩击 + 拇指琴竹风铃',
         },
         'jelly-mochi': {
           label: 'Q 弹糯果冻',
-          tag: '软糯 · 水润Q弹',
-          desc: '湿滑凝胶回弹 + 露滴 Fmaj7 泛音',
+          tag: '默认 · 水润Q弹',
+          desc: '湿滑凝胶回弹 + 露滴 Fmaj9 升华泛音',
         },
         'ice-crackle': {
           label: '冰糖碎晶',
@@ -331,6 +335,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       toSpecs: '调规格',
       toScene: '回画面',
       exportButton: (totalFrames) => `生成并导出 MP4（${totalFrames} 帧）`,
+      compatExportButton: (totalFrames) => `兼容模式导出视频（${totalFrames} 帧 · 无音轨）`,
       renderingPct: (pct) => `渲染中 ${pct}%`,
       muxing: '正在封装 MP4...',
       preparing: '准备渲染...',
@@ -356,8 +361,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       pause: '暂停',
       play: '播放',
       restart: '从头播放',
-      unmute: '开启声音播放',
-      mute: '静音',
+      unmute: '开启预览声音（导出 MP4 仍会包含所选音效）',
+      mute: '静音预览（不影响导出音轨）',
       progressAriaLabel: '播放进度',
       stageJumpTitle: '点击快速跳转切割阶段',
       jumpPrefix: '跳转',
@@ -410,6 +415,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       uploadLabel: 'Upload Image',
       cropTitle: 'Adjust 1:1 crop area',
       cropLabel: 'Crop',
+      unsupportedFormatError: 'Only PNG / JPG / WebP / GIF images are supported',
+      loadFailedError: 'Failed to load image (file may be corrupted or unsupported, e.g. HEIC)',
     },
     tableMaterial: {
       title: 'Table & Material',
@@ -515,8 +522,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       soundLabel: 'Slice Sound',
       soundListAriaLabel: 'Slice sound presets',
       auditionItemTitle: (label) => `Preview ${label}`,
-      auditionCurrentTitle: 'Preview selected sound',
-      auditionPlaying: 'Playing',
+      auditionStopItemTitle: (label) => `Stop ${label} preview`,
+      auditionCurrentTitle: 'Preview selected sound (including cinematic finale)',
+      auditionStopCurrentTitle: 'Stop preview',
+      auditionPlaying: 'Stop',
       auditionIdle: 'Test',
       hands: {
         'bare-chef': {
@@ -570,13 +579,13 @@ export const MESSAGES: Record<Locale, Messages> = {
       sounds: {
         bamboo: {
           label: 'Zen Bamboo',
-          tag: 'Default · Calm',
+          tag: 'Calm · Chime',
           desc: 'Crisp bamboo tap + kalimba wind chime',
         },
         'jelly-mochi': {
           label: 'Bouncy Jelly',
-          tag: 'Soft · Juicy',
-          desc: 'Elastic gel bounce + Fmaj7 dewdrop chimes',
+          tag: 'Default · Juicy',
+          desc: 'Elastic gel bounce + Fmaj9 dewdrop bloom finale',
         },
         'ice-crackle': {
           label: 'Rock Sugar',
@@ -673,6 +682,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       toSpecs: 'Specs',
       toScene: 'Scene',
       exportButton: (totalFrames) => `Export MP4 (${totalFrames} frames)`,
+      compatExportButton: (totalFrames) => `Compat Export (${totalFrames} f · Silent)`,
       renderingPct: (pct) => `Rendering ${pct}%`,
       muxing: 'Muxing MP4...',
       preparing: 'Preparing...',
@@ -698,8 +708,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       pause: 'Pause',
       play: 'Play',
       restart: 'Restart',
-      unmute: 'Unmute audio',
-      mute: 'Mute',
+      unmute: 'Unmute preview (exported MP4 still includes selected sound)',
+      mute: 'Mute preview (exported audio unaffected)',
       progressAriaLabel: 'Playback progress',
       stageJumpTitle: 'Jump to slicing stage',
       jumpPrefix: 'Jump',
@@ -752,6 +762,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       uploadLabel: '画像をアップロード',
       cropTitle: '1:1 切抜範囲を調整',
       cropLabel: '切抜',
+      unsupportedFormatError: 'PNG / JPG / WebP / GIF 形式の画像のみ対応しています',
+      loadFailedError: '画像の読み込みに失敗しました（破損またはHEIC等未対応形式の可能性）',
     },
     tableMaterial: {
       title: '天板とブロック質感',
@@ -857,8 +869,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       soundLabel: '効果音',
       soundListAriaLabel: '効果音プリセット一覧',
       auditionItemTitle: (label) => `${label} を試聴`,
-      auditionCurrentTitle: '選択中の効果音を試聴',
-      auditionPlaying: '再生中',
+      auditionStopItemTitle: (label) => `${label} の試聴を停止`,
+      auditionCurrentTitle: '選択中の効果音を試聴（フィナーレ余韻含む）',
+      auditionStopCurrentTitle: '試聴を停止',
+      auditionPlaying: '停止',
       auditionIdle: '試聴',
       hands: {
         'bare-chef': {
@@ -912,13 +926,13 @@ export const MESSAGES: Record<Locale, Messages> = {
       sounds: {
         bamboo: {
           label: '竹の響き',
-          tag: '標準・癒し',
+          tag: '癒し・竹音',
           desc: '澄んだ竹の叩き音＋カリンバ風鈴',
         },
         'jelly-mochi': {
           label: 'ぷるぷるゼリー',
-          tag: 'もち・瑞々しい',
-          desc: '弾むゼリーの反響＋Fmaj7の雫音',
+          tag: '標準・瑞々しい',
+          desc: '弾むゼリーの反響＋Fmaj9の雫フィナーレ',
         },
         'ice-crackle': {
           label: '氷砂糖クラック',
@@ -1015,6 +1029,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       toSpecs: '設定',
       toScene: 'シーン',
       exportButton: (totalFrames) => `MP4を書き出す（${totalFrames} フレーム）`,
+      compatExportButton: (totalFrames) => `互換モードで書き出し（${totalFrames} 枚・無音）`,
       renderingPct: (pct) => `描画中 ${pct}%`,
       muxing: 'MP4を結合中...',
       preparing: '準備中...',
@@ -1040,8 +1055,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       pause: '一時停止',
       play: '再生',
       restart: '最初から再生',
-      unmute: '音声オン',
-      mute: 'ミュート',
+      unmute: 'プレビュー音声オン（書き出しMP4には選択音が収録されます）',
+      mute: 'プレビューをミュート（書き出し音声には影響しません）',
       progressAriaLabel: '再生位置',
       stageJumpTitle: 'カット段階へジャンプ',
       jumpPrefix: '移動',

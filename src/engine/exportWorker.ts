@@ -186,7 +186,6 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       audioEncoder.configure(audioConfig);
     }
 
-    const frameDurationUs = Math.round(1_000_000 / fps);
     const keyFrameInterval = fps * 2;
     // Keep a tight 6-frame in-flight window to minimize GPU/IOSurface memory pressure & flush latency
     const highWater = width * height > 1_200_000 ? 6 : 8;
@@ -219,9 +218,10 @@ async function runWorkerExport(payload: WorkerStartPayload): Promise<void> {
       sceneRenderer.renderExportFrame(schedule, t, exportConfig.motionBlur, fps);
 
       const timestamp = Math.round((i * 1_000_000) / fps);
+      const nextTimestamp = Math.round(((i + 1) * 1_000_000) / fps);
       const frame = new VideoFrame(offscreen, {
         timestamp,
-        duration: frameDurationUs,
+        duration: Math.max(1, nextTimestamp - timestamp),
       });
 
       encoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });

@@ -74,7 +74,6 @@ export const FormatExportTab: React.FC<FormatExportTabProps> = ({
                   disabled={isExporting}
                   onClick={() => {
                     onChangeAnimConfig({ aspectRatio: id });
-                    onChangeExportConfig({ aspectRatio: id });
                   }}
                   className={`${
                     active ? 'liquid-key-active' : 'liquid-key'

@@ -125,19 +125,11 @@ export interface MaterialPresetMeta {
   shortLabel: string;
   desc: string;
   swatchGradient: string;
-  wide?: boolean;
 }
 
+// Note: array order places 'jelly' first as the default UI slot, while keeping every
+// material's numeric `.index` strictly unchanged to match GLSL #if MATERIAL_STYLE == N.
 export const MATERIAL_PRESETS: readonly MaterialPresetMeta[] = [
-  {
-    id: 'chocolate',
-    index: 0,
-    label: '经典黑巧',
-    shortLabel: '黑巧',
-    desc: '调温可可脂丝绸缎光、深邃浓黑对比与细腻脆切倒角微屑',
-    swatchGradient:
-      'linear-gradient(135deg, rgba(255,238,215,0.28) 0%, transparent 32%), radial-gradient(circle at 26% 24%, #6e4228 0%, #3d1f11 48%, #1d0d06 100%)',
-  },
   {
     id: 'jelly',
     index: 1,
@@ -146,6 +138,15 @@ export const MATERIAL_PRESETS: readonly MaterialPresetMeta[] = [
     desc: '饱满水润弯月高光、右下内部彩色折射焦散、3D 悬浮球形气泡与 Q 弹切感',
     swatchGradient:
       'radial-gradient(circle at 24% 22%, rgba(255,255,255,0.96) 0%, rgba(255,255,255,0.35) 16%, transparent 32%), radial-gradient(circle at 64% 46%, rgba(255,255,255,0.85) 0%, transparent 7%), radial-gradient(circle at 76% 78%, rgba(255,220,190,0.82) 0%, rgba(251,113,133,0.45) 36%, transparent 62%), linear-gradient(135deg, #be123c 0%, #f43f5e 44%, #fda4af 100%)',
+  },
+  {
+    id: 'chocolate',
+    index: 0,
+    label: '经典黑巧',
+    shortLabel: '黑巧',
+    desc: '调温可可脂丝绸缎光、深邃浓黑对比与细腻脆切倒角微屑',
+    swatchGradient:
+      'linear-gradient(135deg, rgba(255,238,215,0.28) 0%, transparent 32%), radial-gradient(circle at 26% 24%, #6e4228 0%, #3d1f11 48%, #1d0d06 100%)',
   },
   {
     id: 'sugar-frost',
@@ -832,6 +833,31 @@ vec4 crystalVoronoi(vec2 x) {
 }
 #endif
 
+struct CellGridSample {
+  vec2 centeredCell;
+  float h1;
+  float h2;
+  float hRot;
+};
+
+CellGridSample sampleCellGrid(vec2 uv, vec2 grid, vec2 pxUv) {
+  vec2 uvGrid = uv * grid;
+  vec2 cellIdx = floor(uvGrid);
+  vec2 pxGrid = pxUv * grid;
+  vec2 cellPx = 1.0 / max(pxGrid, vec2(1e-5));
+  vec2 sawAxisFade = smoothstep(vec2(7.0), vec2(16.0), cellPx);
+  vec2 centered = vec2(
+    tentPeriodicSaw1D(uvGrid.x, pxGrid.x),
+    tentPeriodicSaw1D(uvGrid.y, pxGrid.y)
+  ) * sawAxisFade;
+  return CellGridSample(
+    centered,
+    hash21(cellIdx),
+    hash21(cellIdx + 31.7),
+    hash21(cellIdx + 91.3)
+  );
+}
+
 void main() {
   vec2 uv = clamp(vImgUv, 0.0001, 0.9999);
 
@@ -851,7 +877,8 @@ void main() {
   bool isAfter = splitT >= 0.9999;
 
   // Smoothly interpolated density scalars avoid any abrupt jump at splitT = 0.5
-  vec2 effGrid = mix(uGridBefore, uGridAfter, splitT);
+  float blendT = smoothstep(0.0, 1.0, splitT);
+  vec2 effGrid = mix(uGridBefore, uGridAfter, blendT);
   vec2 effCellPx = 1.0 / max(effGrid * pxUv, vec2(1e-5));
   float minDim = 1.0 / max(effGrid.x, effGrid.y);
   float minCellPx = min(effCellPx.x, effCellPx.y);
@@ -863,20 +890,27 @@ void main() {
   float domeFade = mix(1.0, 0.28, smoothstep(0.08, 0.008, minDim)) * smoothstep(7.5, 16.5, minCellPx);
   float domeSpecFade = mix(1.0, 0.28, smoothstep(0.08, 0.008, minDim)) * smoothstep(10.5, 21.0, minCellPx);
 
-  // Per-tile deterministic randomization + analytical Tent-filtered normalized cell coords [-1, 1]
-  vec2 activeGrid = splitT < 0.5 ? uGridBefore : uGridAfter;
-  vec2 uvGrid = uv * activeGrid;
-  vec2 cellIdx = floor(uvGrid);
-  vec2 activePxGrid = pxUv * activeGrid;
-  vec2 activeCellPx = 1.0 / max(activePxGrid, vec2(1e-5));
-  vec2 sawAxisFade = smoothstep(vec2(7.0), vec2(16.0), activeCellPx);
-  vec2 centeredCell = vec2(
-    tentPeriodicSaw1D(uvGrid.x, activePxGrid.x),
-    tentPeriodicSaw1D(uvGrid.y, activePxGrid.y)
-  ) * sawAxisFade;
-  float h1 = hash21(cellIdx);
-  float h2 = hash21(cellIdx + 31.7);
-  float hRot = hash21(cellIdx + 91.3);
+  // Smoothly blend per-tile cell coords & random hashes across splitT so early cuts never pop at 0.5
+  CellGridSample cg;
+  if (isBefore) {
+    cg = sampleCellGrid(uv, uGridBefore, pxUv);
+  } else if (isAfter) {
+    cg = sampleCellGrid(uv, uGridAfter, pxUv);
+  } else {
+    CellGridSample cg0 = sampleCellGrid(uv, uGridBefore, pxUv);
+    CellGridSample cg1 = sampleCellGrid(uv, uGridAfter, pxUv);
+    cg = CellGridSample(
+      mix(cg0.centeredCell, cg1.centeredCell, blendT),
+      mix(cg0.h1, cg1.h1, blendT),
+      mix(cg0.h2, cg1.h2, blendT),
+      mix(cg0.hRot, cg1.hRot, blendT)
+    );
+  }
+  vec2 activeGrid = effGrid;
+  vec2 centeredCell = cg.centeredCell;
+  float h1 = cg.h1;
+  float h2 = cg.h2;
+  float hRot = cg.hRot;
 
   vec3 L = normalize(uLightDir);
   vec3 V = normalize(cameraPosition - vWorldPos);
@@ -1112,7 +1146,9 @@ void main() {
     float winRim = smoothstep(0.88 - sbWiden, 0.985 + sbWiden * 0.35, dot(R, rimBoxDir)) * (0.45 * sbEnergy);
   #endif
 
-  float studioGrad = 1.05 - 0.09 * ((uv.x + uv.y) * 0.5);
+  // Keep studio lighting vignette anchored in world space during 90-deg board turns
+  vec2 worldGradUv = clamp(vWorldPos.xz / 4.0 + 0.5, 0.0, 1.0);
+  float studioGrad = 1.05 - 0.09 * ((worldGradUv.x + worldGradUv.y) * 0.5);
   float knifeShadow = computeKnifeShadow(vWorldPos);
   float cutFlash = sin(clamp(splitT, 0.0, 1.0) * 3.14159) * clamp(aoCov * 1.15, 0.0, 1.0) * uPassActive;
   float albedoGain = uMatDetailParams.z * reliefFade;

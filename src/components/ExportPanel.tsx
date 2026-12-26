@@ -17,6 +17,7 @@ import { TableMaterialCard } from './panel/TableMaterialCard';
 interface ExportPanelProps {
   previewThumbUrl: string;
   hasCustomImage: boolean;
+  imageError?: string | null;
   customTableThumbUrl: string | null;
   webCodecsReady: boolean;
   animConfig: AnimationConfig;
@@ -29,7 +30,8 @@ interface ExportPanelProps {
   onResetDemo: () => void;
   onSelectCustomTable: (file: File) => void;
   onClearCustomTable: () => void;
-  onAuditionSound: (style: SoundStyle) => void;
+  onAuditionSound: (style: SoundStyle) => number;
+  onStopAudition: () => void;
   onChangeAnimConfig: (patch: Partial<AnimationConfig>) => void;
   onChangeExportConfig: (patch: Partial<ExportConfig>) => void;
   onStartExport: () => void;
@@ -57,6 +59,7 @@ function handleGlassPointerMove(e: React.PointerEvent<HTMLDivElement>) {
 export const ExportPanel: React.FC<ExportPanelProps> = ({
   previewThumbUrl,
   hasCustomImage,
+  imageError,
   customTableThumbUrl,
   webCodecsReady,
   animConfig,
@@ -70,6 +73,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
   onSelectCustomTable,
   onClearCustomTable,
   onAuditionSound,
+  onStopAudition,
   onChangeAnimConfig,
   onChangeExportConfig,
   onStartExport,
@@ -214,6 +218,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
               <SourceImageCard
                 previewThumbUrl={previewThumbUrl}
                 hasCustomImage={hasCustomImage}
+                imageError={imageError}
                 isExporting={isExporting}
                 onTriggerUpload={() => fileInputRef.current?.click()}
                 onOpenCrop={onOpenCrop}
@@ -246,6 +251,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 onChangeLeftHand={(enableLeftHand) => onChangeAnimConfig({ enableLeftHand })}
                 onChangeSound={(soundStyle) => onChangeAnimConfig({ soundStyle })}
                 onAuditionSound={onAuditionSound}
+                onStopAudition={onStopAudition}
               />
             </>
           ) : (
@@ -285,7 +291,11 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
                 className="liquid-cta inline-flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-bold whitespace-nowrap active:scale-[0.985] transition cursor-pointer"
               >
                 <Download className="h-4 w-4 shrink-0" />
-                <span className="truncate">{t.exportFooter.exportButton(totalFrames)}</span>
+                <span className="truncate">
+                  {webCodecsReady
+                    ? t.exportFooter.exportButton(totalFrames)
+                    : t.exportFooter.compatExportButton(totalFrames)}
+                </span>
               </button>
             </>
           ) : (

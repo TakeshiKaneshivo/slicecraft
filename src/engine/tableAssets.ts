@@ -11,8 +11,6 @@ export interface TablePresetMeta {
   textureUrl: string;
   /** (shininess, specStrength, reliefStrength, exposure) */
   pbrParams: readonly [number, number, number, number];
-  /** Warm/cool studio bounce hex reflected on metallic knife underside */
-  bounceHex: number;
   /** Background fallback hex while texture loads */
   bgHex: number;
 }
@@ -25,7 +23,6 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     vibe: '温润木纹 · 百搭自然',
     textureUrl: '/textures/tables/oak-craft.webp',
     pbrParams: [34.0, 0.16, 0.58, 1.0],
-    bounceHex: 0xc99c68,
     bgHex: 0x5d3d22,
   },
   {
@@ -35,7 +32,6 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     vibe: '深褐醇厚 · 质感暗调',
     textureUrl: '/textures/tables/walnut-studio.webp',
     pbrParams: [42.0, 0.19, 0.65, 1.06],
-    bounceHex: 0x62412c,
     bgHex: 0x2c1b12,
   },
   {
@@ -45,7 +41,6 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     vibe: '亮白石纹 · 极简清爽',
     textureUrl: '/textures/tables/carrara-marble.webp',
     pbrParams: [76.0, 0.28, 0.28, 0.96],
-    bounceHex: 0xdad6cf,
     bgHex: 0xbcb8b0,
   },
   {
@@ -55,7 +50,6 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     vibe: '哑光岩面 · 电影大片',
     textureUrl: '/textures/tables/slate-atelier.webp',
     pbrParams: [26.0, 0.21, 0.88, 1.08],
-    bounceHex: 0x43484f,
     bgHex: 0x222529,
   },
 ];
@@ -133,14 +127,13 @@ export async function createPresetTableTexture(
 export interface CustomTableAsset {
   texture: THREE.CanvasTexture;
   canvas: HTMLCanvasElement;
-  bounceHex: number;
   bgHex: number;
   thumbUrl: string;
 }
 
 /**
  * Center-crops (cover) any user-uploaded tabletop photo into a 1024x1024 square canvas
- * (preventing aspect distortion) and extracts its average tabletop bounce color for the knife envMap.
+ * (preventing aspect distortion) and samples a compact average color for the canvas backdrop.
  */
 export function createCustomTableAsset(
   source: HTMLImageElement | HTMLCanvasElement,
@@ -161,26 +154,25 @@ export function createCustomTableAsset(
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(source, sx, sy, side, side, 0, 0, size, size);
 
-  // Extract average color via tiny 16x16 sample for physically matching metallic knife bounce
+  // Extract average backdrop color via compact 4x4 sample
   const sampleCanvas = document.createElement('canvas');
-  sampleCanvas.width = 16;
-  sampleCanvas.height = 16;
+  sampleCanvas.width = 4;
+  sampleCanvas.height = 4;
   const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true })!;
-  sCtx.drawImage(canvas, 0, 0, 16, 16);
-  const px = sCtx.getImageData(0, 0, 16, 16).data;
+  sCtx.drawImage(canvas, 0, 0, 4, 4);
+  const px = sCtx.getImageData(0, 0, 4, 4).data;
   let rSum = 0;
   let gSum = 0;
   let bSum = 0;
-  const count = 16 * 16;
+  const count = 4 * 4;
   for (let i = 0; i < px.length; i += 4) {
     rSum += px[i];
     gSum += px[i + 1];
     bSum += px[i + 2];
   }
-  const rAvg = Math.round(rSum / count);
-  const gAvg = Math.round(gSum / count);
-  const bAvg = Math.round(bSum / count);
-  const bounceHex = (rAvg << 16) | (gAvg << 8) | bAvg;
+  const rAvg = rSum / count;
+  const gAvg = gSum / count;
+  const bAvg = bSum / count;
   const bgHex =
     (Math.round(rAvg * 0.65) << 16) |
     (Math.round(gAvg * 0.65) << 8) |
@@ -197,5 +189,5 @@ export function createCustomTableAsset(
   const texture = new THREE.CanvasTexture(canvas);
   configureTableTexture(texture, maxAnisotropy);
 
-  return { texture, canvas, bounceHex, bgHex, thumbUrl };
+  return { texture, canvas, bgHex, thumbUrl };
 }

@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n/I18nContext';
 interface SourceImageCardProps {
   previewThumbUrl: string;
   hasCustomImage: boolean;
+  imageError?: string | null;
   isExporting: boolean;
   onTriggerUpload: () => void;
   onOpenCrop: () => void;
@@ -14,6 +15,7 @@ interface SourceImageCardProps {
 export const SourceImageCard: React.FC<SourceImageCardProps> = ({
   previewThumbUrl,
   hasCustomImage,
+  imageError,
   isExporting,
   onTriggerUpload,
   onOpenCrop,
@@ -98,6 +100,12 @@ export const SourceImageCard: React.FC<SourceImageCardProps> = ({
           </div>
         </div>
       </div>
+
+      {imageError && (
+        <p className="rounded-xl border border-rose-300/70 bg-rose-50/90 px-2.5 py-1.5 text-xs text-rose-700 leading-snug">
+          {imageError}
+        </p>
+      )}
     </section>
   );
 };

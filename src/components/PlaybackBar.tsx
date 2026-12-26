@@ -180,7 +180,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
             <div className="absolute bottom-full right-0 mb-2 z-30">
               <div
                 role="menu"
-                className="liquid-glass flex items-center gap-1 rounded-full px-2.5 py-1.5 whitespace-nowrap shadow-lg"
+                className="liquid-glass flex flex-wrap justify-end sm:flex-nowrap items-center gap-1 rounded-2xl sm:rounded-full px-2.5 py-1.5 max-w-[calc(100vw-24px)] sm:max-w-none sm:whitespace-nowrap shadow-lg"
               >
                 <span className="relative z-10 text-xs font-medium text-slate-500 pr-0.5 whitespace-nowrap">
                   {t.playback.jumpPrefix}

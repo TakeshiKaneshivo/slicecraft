@@ -19,6 +19,7 @@ import {
 } from './engine/imagePyramid';
 import { SliceSceneRenderer } from './engine/renderer';
 import { LiveAudioController } from './engine/soundEngine';
+import { getTablePreset } from './engine/tableAssets';
 import { buildTimelineSchedule, evaluateTimeline } from './engine/timeline';
 import {
   DEFAULT_VIDEO_DURATION,
@@ -74,14 +75,14 @@ export default function App() {
     maxGrid: 128,
     durationSec: DEFAULT_VIDEO_DURATION,
     tableStyle: 'oak-craft',
-    material: 'chocolate',
-    handStyle: 'bare-chef',
+    material: 'jelly',
+    handStyle: 'glove-chef',
     motionStyle: 'draw-slice',
     humanizeLevel: 'vivid',
     turnMode: 'board-turn',
     enableLeftHand: true,
     aspectRatio: '1:1',
-    soundStyle: 'bamboo',
+    soundStyle: 'jelly-mochi',
   });
 
   const [exportConfig, setExportConfig] = useState<ExportConfig>({
@@ -92,12 +93,19 @@ export default function App() {
     bitrateMbps: 14,
   });
 
+  const effectiveExportConfig = useMemo<ExportConfig>(
+    () => ({ ...exportConfig, aspectRatio: animConfig.aspectRatio }),
+    [exportConfig, animConfig.aspectRatio],
+  );
+
   // Image & custom tabletop source state
   const [customImage, setCustomImage] = useState<HTMLImageElement | null>(null);
   const [cropRect, setCropRect] = useState<CropRect | null>(null);
   const [pendingCropImage, setPendingCropImage] = useState<HTMLImageElement | null>(null);
   const [previewThumbUrl, setPreviewThumbUrl] = useState<string>('');
+  const [imageError, setImageError] = useState<string | null>(null);
   const [customTableThumbUrl, setCustomTableThumbUrl] = useState<string | null>(null);
+  const [customTableBgHex, setCustomTableBgHex] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
   // Playback state (preview audio defaults to muted; 1-click speaker icon toggles playback)
@@ -155,7 +163,11 @@ export default function App() {
   const aspectRatioRef = useRef(animConfig.aspectRatio);
   aspectRatioRef.current = animConfig.aspectRatio;
   const previewDimsRef = useRef(getDefaultPreviewDimensions(animConfig.aspectRatio));
-  const lastSoundStyleRef = useRef<SoundStyle>('bamboo');
+  const lastSoundStyleRef = useRef<SoundStyle>('jelly-mochi');
+  const activeBlobUrlRef = useRef<string | null>(null);
+  const pendingBlobUrlRef = useRef<string | null>(null);
+  const prevMaxGridRef = useRef<AnimationConfig['maxGrid']>(animConfig.maxGrid);
+  const hasMountedSceneEffectsRef = useRef(false);
 
   const schedule = useMemo(
     () => buildTimelineSchedule(animConfig.maxGrid, animConfig.durationSec),
@@ -252,6 +264,7 @@ export default function App() {
 
     // Initial render + live audio controller (starts silently muted until user clicks speaker button)
     const audio = new LiveAudioController();
+    audio.setTurnMode(animConfig.turnMode);
     audio.setSchedule(scheduleRef.current);
     audio.setStyle(animConfig.soundStyle);
     audio.setPreviewMuted(true);
@@ -301,6 +314,14 @@ export default function App() {
       pyramidRef.current?.dispose();
       rendererRef.current = null;
       pyramidRef.current = null;
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+        activeBlobUrlRef.current = null;
+      }
+      if (pendingBlobUrlRef.current) {
+        URL.revokeObjectURL(pendingBlobUrlRef.current);
+        pendingBlobUrlRef.current = null;
+      }
     };
     // Mount once; config changes handled in dedicated effects below
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -336,17 +357,19 @@ export default function App() {
 
   // Update renderer when aspectRatio changes
   useEffect(() => {
+    if (!hasMountedSceneEffectsRef.current) return;
     const r = rendererRef.current;
     if (!r || isExportingRef.current) return;
     const dims = measurePreviewDimensions(canvasRef.current, animConfig.aspectRatio);
     previewDimsRef.current = dims;
     r.resize(dims.width, dims.height, animConfig.aspectRatio);
-    const st = r.renderFrame(schedule, timeRef.current, 1, 60);
+    const st = r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
     syncStageFromState(st);
-  }, [animConfig.aspectRatio, schedule, syncStageFromState]);
+  }, [animConfig.aspectRatio, syncStageFromState]);
 
   // Update shader material style & AI macro PBR detail map
   useEffect(() => {
+    if (!hasMountedSceneEffectsRef.current) return;
     const r = rendererRef.current;
     if (!r) return;
     void r.setMaterialStyle(animConfig.material).then(() => {
@@ -355,12 +378,13 @@ export default function App() {
       }
     });
     if (!isExportingRef.current) {
-      r.renderFrame(schedule, timeRef.current, 1, 60);
+      r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
     }
-  }, [animConfig.material, schedule]);
+  }, [animConfig.material]);
 
   // Update photorealistic tabletop preset / custom table
   useEffect(() => {
+    if (!hasMountedSceneEffectsRef.current) return;
     const r = rendererRef.current;
     if (!r) return;
     void r.setTableStyle(animConfig.tableStyle).then(() => {
@@ -372,6 +396,7 @@ export default function App() {
 
   // Update photorealistic hand / real knife appearance
   useEffect(() => {
+    if (!hasMountedSceneEffectsRef.current) return;
     const r = rendererRef.current;
     if (!r) return;
     void r.setHandStyle(animConfig.handStyle).then(() => {
@@ -381,8 +406,13 @@ export default function App() {
     });
   }, [animConfig.handStyle]);
 
-  // Update 5 real-human cutting schools & humanize micro-behavior controls
+  // Update 6 real-human cutting schools & humanize micro-behavior controls
   useEffect(() => {
+    audioRef.current?.setTurnMode(animConfig.turnMode);
+    if (!hasMountedSceneEffectsRef.current) {
+      hasMountedSceneEffectsRef.current = true;
+      return;
+    }
     const r = rendererRef.current;
     if (!r) return;
     r.setMotionStyle(animConfig.motionStyle);
@@ -390,23 +420,24 @@ export default function App() {
     r.setTurnMode(animConfig.turnMode);
     r.setEnableLeftHand(animConfig.enableLeftHand);
     if (!isExportingRef.current) {
-      r.renderFrame(schedule, timeRef.current, 1, 60);
+      r.renderFrame(scheduleRef.current, timeRef.current, 1, 60);
     }
   }, [
     animConfig.motionStyle,
     animConfig.humanizeLevel,
     animConfig.turnMode,
     animConfig.enableLeftHand,
-    schedule,
   ]);
 
-  // Rebuild pyramid when maxGrid changes
+  // Rebuild pyramid when maxGrid changes (skip redundant initial mount rebuild)
   useEffect(() => {
+    if (prevMaxGridRef.current === animConfig.maxGrid) return;
+    prevMaxGridRef.current = animConfig.maxGrid;
     if (!croppedCanvasRef.current) return;
     const source = customImage ?? croppedCanvasRef.current;
     rebuildPyramidFromSource(source, customImage ? cropRect : null, animConfig.maxGrid);
     // Clamp playback time if schedule shortened
-    if (timeRef.current > schedule.duration) {
+    if (timeRef.current > scheduleRef.current.duration) {
       timeRef.current = 0;
       setCurrentTime(0);
     }
@@ -444,16 +475,28 @@ export default function App() {
     }
   }, [schedule, syncStageFromState]);
 
-  // File load handler -> opens 1:1 crop modal for non-square images
+  // File load handler -> opens 1:1 crop modal for non-square images (with Blob URL lifecycle & error feedback)
   const handleSelectFile = useCallback(
     (file: File) => {
-      if (!file.type.startsWith('image/')) return;
+      if (!file.type.startsWith('image/')) {
+        setImageError(t.sourceImage.unsupportedFormatError);
+        return;
+      }
+      setImageError(null);
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         const isSquare = Math.abs(img.naturalWidth - img.naturalHeight) <= 2;
         const defaultCrop = getDefaultCenterCrop(img.naturalWidth, img.naturalHeight);
         if (isSquare) {
+          if (pendingBlobUrlRef.current) {
+            URL.revokeObjectURL(pendingBlobUrlRef.current);
+            pendingBlobUrlRef.current = null;
+          }
+          if (activeBlobUrlRef.current) {
+            URL.revokeObjectURL(activeBlobUrlRef.current);
+          }
+          activeBlobUrlRef.current = url;
           setCustomImage(img);
           setCropRect(defaultCrop);
           rebuildPyramidFromSource(img, defaultCrop, animConfig.maxGrid);
@@ -462,21 +505,45 @@ export default function App() {
           audioRef.current?.reset(0);
           setIsPlaying(true);
         } else {
+          if (pendingBlobUrlRef.current && pendingBlobUrlRef.current !== activeBlobUrlRef.current) {
+            URL.revokeObjectURL(pendingBlobUrlRef.current);
+          }
+          pendingBlobUrlRef.current = url;
           setPendingCropImage(img);
         }
       };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        setImageError(t.sourceImage.loadFailedError);
+      };
       img.src = url;
     },
-    [animConfig.maxGrid, rebuildPyramidFromSource],
+    [animConfig.maxGrid, rebuildPyramidFromSource, t.sourceImage.loadFailedError, t.sourceImage.unsupportedFormatError],
   );
+
+  const handleCancelCrop = useCallback(() => {
+    if (pendingBlobUrlRef.current && pendingBlobUrlRef.current !== activeBlobUrlRef.current) {
+      URL.revokeObjectURL(pendingBlobUrlRef.current);
+    }
+    pendingBlobUrlRef.current = null;
+    setPendingCropImage(null);
+  }, []);
 
   const handleConfirmCrop = useCallback(
     (newCrop: CropRect) => {
       const targetImg = pendingCropImage ?? customImage;
       if (!targetImg) return;
+      if (pendingBlobUrlRef.current && pendingBlobUrlRef.current !== activeBlobUrlRef.current) {
+        if (activeBlobUrlRef.current) {
+          URL.revokeObjectURL(activeBlobUrlRef.current);
+        }
+        activeBlobUrlRef.current = pendingBlobUrlRef.current;
+      }
+      pendingBlobUrlRef.current = null;
       setCustomImage(targetImg);
       setCropRect(newCrop);
       setPendingCropImage(null);
+      setImageError(null);
       rebuildPyramidFromSource(targetImg, newCrop, animConfig.maxGrid);
       timeRef.current = 0;
       setCurrentTime(0);
@@ -487,6 +554,15 @@ export default function App() {
   );
 
   const handleResetDemo = useCallback(() => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+    if (pendingBlobUrlRef.current) {
+      URL.revokeObjectURL(pendingBlobUrlRef.current);
+      pendingBlobUrlRef.current = null;
+    }
+    setImageError(null);
     setCustomImage(null);
     setCropRect(null);
     hasCustomImageRef.current = false;
@@ -510,6 +586,7 @@ export default function App() {
         const thumbUrl = r.setCustomTableImage(img);
         if (thumbUrl) {
           setCustomTableThumbUrl(thumbUrl);
+          setCustomTableBgHex(r.getCustomTableAsset()?.bgHex ?? null);
           setAnimConfig((prev) => ({ ...prev, tableStyle: 'custom' }));
           void r.setTableStyle('custom').then(() => {
             if (!isExportingRef.current) {
@@ -527,13 +604,18 @@ export default function App() {
   const handleClearCustomTable = useCallback(() => {
     rendererRef.current?.setCustomTableImage(null);
     setCustomTableThumbUrl(null);
+    setCustomTableBgHex(null);
     setAnimConfig((prev) =>
       prev.tableStyle === 'custom' ? { ...prev, tableStyle: 'oak-craft' } : prev,
     );
   }, []);
 
-  const handleAuditionSound = useCallback((style: SoundStyle) => {
-    audioRef.current?.audition(style);
+  const handleAuditionSound = useCallback((style: SoundStyle): number => {
+    return audioRef.current?.audition(style) ?? 0;
+  }, []);
+
+  const handleStopAudition = useCallback(() => {
+    audioRef.current?.stopAudition();
   }, []);
 
   const handleSeek = useCallback(
@@ -612,11 +694,9 @@ export default function App() {
         sceneRenderer,
         croppedCanvas: croppedCanvasRef.current,
         schedule,
-        exportConfig: {
-          ...exportConfig,
-          aspectRatio: animConfig.aspectRatio,
-        },
+        exportConfig: effectiveExportConfig,
         soundStyle: animConfig.soundStyle,
+        turnMode: animConfig.turnMode,
         previewWidth: previewDims.width,
         previewHeight: previewDims.height,
         signal: abortController.signal,
@@ -643,7 +723,7 @@ export default function App() {
       syncStageFromState(st);
       if (wasPlaying) setIsPlaying(true);
     }
-  }, [animConfig.aspectRatio, animConfig.soundStyle, exportConfig, schedule, syncStageFromState]);
+  }, [animConfig.aspectRatio, animConfig.soundStyle, animConfig.turnMode, effectiveExportConfig, schedule, syncStageFromState]);
 
   const handleCancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -657,6 +737,12 @@ export default function App() {
     const file = e.dataTransfer.files?.[0];
     if (file) handleSelectFile(file);
   };
+
+  const stageBgHex =
+    animConfig.tableStyle === 'custom' && customTableBgHex !== null
+      ? customTableBgHex
+      : getTablePreset(animConfig.tableStyle === 'custom' ? 'oak-craft' : animConfig.tableStyle).bgHex;
+  const stageBgColor = `#${stageBgHex.toString(16).padStart(6, '0')}`;
 
   return (
     <div
@@ -757,10 +843,11 @@ export default function App() {
         <ExportPanel
           previewThumbUrl={previewThumbUrl}
           hasCustomImage={Boolean(customImage)}
+          imageError={imageError}
           customTableThumbUrl={customTableThumbUrl}
           webCodecsReady={webCodecsReady}
           animConfig={animConfig}
-          exportConfig={exportConfig}
+          exportConfig={effectiveExportConfig}
           exportProgress={exportProgress}
           isExporting={isExporting}
           durationSec={schedule.duration}
@@ -772,6 +859,7 @@ export default function App() {
           onSelectCustomTable={handleSelectCustomTable}
           onClearCustomTable={handleClearCustomTable}
           onAuditionSound={handleAuditionSound}
+          onStopAudition={handleStopAudition}
           onChangeAnimConfig={(patch) =>
             setAnimConfig((prev) => ({ ...prev, ...patch }))
           }
@@ -795,11 +883,12 @@ export default function App() {
             }`}
           >
             <div
-              className={`relative overflow-hidden rounded-[15px] bg-[#55341b] shadow-inner ${
+              className={`relative overflow-hidden rounded-[15px] shadow-inner ${
                 animConfig.aspectRatio === '9:16'
                   ? 'h-full aspect-[9/16] max-w-full'
                   : 'w-full lg:w-auto lg:h-full aspect-square'
               }`}
+              style={{ backgroundColor: stageBgColor }}
             >
               <canvas
                 ref={canvasRef}
@@ -852,7 +941,7 @@ export default function App() {
         <ImageCropModal
           image={pendingCropImage}
           initialCrop={pendingCropImage === customImage && cropRect ? cropRect : undefined}
-          onCancel={() => setPendingCropImage(null)}
+          onCancel={handleCancelCrop}
           onConfirm={handleConfirmCrop}
         />
       )}
