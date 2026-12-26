@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { resolveAssetUrl } from './assetUrl';
 import type { CropRect, GridResolution, ImagePyramid } from './types';
 
 function srgbToLinear(c: number): number {
@@ -275,7 +276,7 @@ export function createDemoImage(size = 512): HTMLCanvasElement {
   return canvas;
 }
 
-export const DEFAULT_DEMO_IMAGE_URL = '/demo/default-portrait.webp';
+export const DEFAULT_DEMO_IMAGE_URL = resolveAssetUrl('demo/default-portrait.webp');
 
 let defaultDemoImgPromise: Promise<HTMLImageElement> | null = null;
 

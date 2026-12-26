@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { resolveAssetUrl } from './assetUrl';
 import type { MaterialStyle } from './types';
 
 export interface MaterialDetailMeta {
@@ -17,7 +18,7 @@ export interface MaterialDetailMeta {
 export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   chocolate: {
     id: 'chocolate',
-    textureUrl: '/textures/materials/chocolate-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/chocolate-macro.webp'),
     tilingScale: 2.10,
     normalStrength: 0.42, // Silky tempered cocoa-butter satin (G channel drives temper roughness sheen!)
     albedoStrength: 0.16,
@@ -25,7 +26,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   jelly: {
     id: 'jelly',
-    textureUrl: '/textures/materials/jelly-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/jelly-macro.webp'),
     tilingScale: 1.85,
     normalStrength: 0.08, // Mirror-smooth liquid gel surface; G/B channels drive crisp 2-layer 3D spherical bubbles!
     albedoStrength: 0.06,
@@ -33,7 +34,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   'sugar-frost': {
     id: 'sugar-frost',
-    textureUrl: '/textures/materials/sugar-frost-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/sugar-frost-macro.webp'),
     tilingScale: 1.85,
     normalStrength: 1.15, // Angular rock-candy cleavage facets; G = frosty fractures, B = planar crystal flashes
     albedoStrength: 0.22,
@@ -41,7 +42,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   ceramic: {
     id: 'ceramic',
-    textureUrl: '/textures/materials/ceramic-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/ceramic-macro.webp'),
     tilingScale: 1.55,
     normalStrength: 0.12, // Thick mirror-smooth clearcoat glaze ON TOP; G channel drives submerged ice-crackle below!
     albedoStrength: 0.14,
@@ -49,7 +50,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   clay: {
     id: 'clay',
-    textureUrl: '/textures/materials/clay-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/clay-macro.webp'),
     tilingScale: 1.95,
     normalStrength: 1.18, // Organic thumb-pressed undulations + velvety fine mineral pores
     albedoStrength: 0.18,
@@ -57,7 +58,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   'kinetic-sand': {
     id: 'kinetic-sand',
-    textureUrl: '/textures/materials/kinetic-sand-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/kinetic-sand-macro.webp'),
     tilingScale: 2.65,
     normalStrength: 1.55, // Compacted matte silica sand granules with self-tinted micro-shadowing
     albedoStrength: 0.28,
@@ -65,7 +66,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   'metallic-candy': {
     id: 'metallic-candy',
-    textureUrl: '/textures/materials/metallic-candy-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/metallic-candy-macro.webp'),
     tilingScale: 2.35,
     normalStrength: 0.36, // Smooth precision anodized metal; G hairline grain drives vertical anisotropic sheen
     albedoStrength: 0.24,
@@ -73,7 +74,7 @@ export const MATERIAL_DETAIL_META: Record<MaterialStyle, MaterialDetailMeta> = {
   },
   'jade-stone': {
     id: 'jade-stone',
-    textureUrl: '/textures/materials/jade-macro.webp',
+    textureUrl: resolveAssetUrl('textures/materials/jade-macro.webp'),
     tilingScale: 1.45,
     normalStrength: 0.06, // Glass-smooth oil-polished exterior; G/B drive dreamy 2-depth Hetian cotton flocs!
     albedoStrength: 0.12,

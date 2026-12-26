@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { resolveAssetUrl } from './assetUrl';
 import type { TableStyle } from './types';
 
 export type PresetTableStyle = Exclude<TableStyle, 'custom'>;
@@ -21,7 +22,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     label: '暖橡木手工砧板',
     shortLabel: '暖橡木',
     vibe: '温润木纹 · 百搭自然',
-    textureUrl: '/textures/tables/oak-craft.webp',
+    textureUrl: resolveAssetUrl('textures/tables/oak-craft.webp'),
     pbrParams: [34.0, 0.16, 0.58, 1.0],
     bgHex: 0x5d3d22,
   },
@@ -30,7 +31,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     label: '胡桃木烘焙台',
     shortLabel: '胡桃木',
     vibe: '深褐醇厚 · 质感暗调',
-    textureUrl: '/textures/tables/walnut-studio.webp',
+    textureUrl: resolveAssetUrl('textures/tables/walnut-studio.webp'),
     pbrParams: [42.0, 0.19, 0.65, 1.06],
     bgHex: 0x2c1b12,
   },
@@ -39,7 +40,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     label: '意式卡拉拉大理石',
     shortLabel: '大理石',
     vibe: '亮白石纹 · 极简清爽',
-    textureUrl: '/textures/tables/carrara-marble.webp',
+    textureUrl: resolveAssetUrl('textures/tables/carrara-marble.webp'),
     pbrParams: [76.0, 0.28, 0.28, 0.96],
     bgHex: 0xbcb8b0,
   },
@@ -48,7 +49,7 @@ export const TABLE_PRESETS: readonly TablePresetMeta[] = [
     label: '深灰手工岩板',
     shortLabel: '深岩板',
     vibe: '哑光岩面 · 电影大片',
-    textureUrl: '/textures/tables/slate-atelier.webp',
+    textureUrl: resolveAssetUrl('textures/tables/slate-atelier.webp'),
     pbrParams: [26.0, 0.21, 0.88, 1.08],
     bgHex: 0x222529,
   },

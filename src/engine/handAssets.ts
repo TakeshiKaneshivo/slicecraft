@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { resolveAssetUrl } from './assetUrl';
 import type { HandStyle } from './types';
 
 export type HandUvBounds = readonly [
@@ -34,28 +35,28 @@ export const HAND_PRESETS: readonly HandPresetMeta[] = [
     label: '黑手套主厨 + 实拍牛刀',
     shortLabel: '黑手套主厨',
     vibe: '料理大片感',
-    textureUrl: '/textures/hands/glove-chef.webp',
-    shadowUrl: '/textures/hands/hand-shadow.webp',
-    leftTextureUrl: '/textures/hands/glove-left.webp',
-    leftShadowUrl: '/textures/hands/glove-left-shadow.webp',
+    textureUrl: resolveAssetUrl('textures/hands/glove-chef.webp'),
+    shadowUrl: resolveAssetUrl('textures/hands/hand-shadow.webp'),
+    leftTextureUrl: resolveAssetUrl('textures/hands/glove-left.webp'),
+    leftShadowUrl: resolveAssetUrl('textures/hands/glove-left-shadow.webp'),
   },
   {
     id: 'bare-chef',
     label: '真实人手 + 实拍牛刀',
     shortLabel: '真实人手',
     vibe: '自然居家感',
-    textureUrl: '/textures/hands/bare-chef.webp',
-    shadowUrl: '/textures/hands/hand-shadow.webp',
-    leftTextureUrl: '/textures/hands/bare-left.webp',
-    leftShadowUrl: '/textures/hands/bare-left-shadow.webp',
+    textureUrl: resolveAssetUrl('textures/hands/bare-chef.webp'),
+    shadowUrl: resolveAssetUrl('textures/hands/hand-shadow.webp'),
+    leftTextureUrl: resolveAssetUrl('textures/hands/bare-left.webp'),
+    leftShadowUrl: resolveAssetUrl('textures/hands/bare-left-shadow.webp'),
   },
   {
     id: 'real-knife',
     label: '实拍日式牛刀（无手）',
     shortLabel: '仅实拍真刀',
     vibe: '极简无遮挡',
-    textureUrl: '/textures/hands/real-knife.webp',
-    shadowUrl: '/textures/hands/real-knife-shadow.webp',
+    textureUrl: resolveAssetUrl('textures/hands/real-knife.webp'),
+    shadowUrl: resolveAssetUrl('textures/hands/real-knife-shadow.webp'),
   },
 ];
 
